@@ -1,5 +1,11 @@
-import { render, useKeyboard, useRenderer, useTerminalDimensions } from "@opentui/solid";
-import { createSignal, For, onMount, Show } from "solid-js";
+import {
+  render,
+  useKeyboard,
+  useRenderer,
+  useSelectionHandler,
+  useTerminalDimensions,
+} from "@opentui/solid";
+import { createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { listModels, streamChat, type OllamaMessage } from "./ollama";
 
 const OLLAMA_URL = (process.env.PICODE_OLLAMA_URL ?? "http://127.0.0.1:11434").replace(/\/+$/, "");
@@ -11,10 +17,37 @@ const SYSTEM_MESSAGE: OllamaMessage = {
   content: "Antworte standardmäßig auf Deutsch. Sei präzise, hilfreich und möglichst knapp.",
 };
 
+interface ChatMetrics {
+  tokensPerSecond: number | null;
+  durationSeconds: number;
+  completionTokens: number | null;
+}
+
 interface ChatLine {
   id: string;
   role: "user" | "assistant";
   content: string;
+  metrics?: ChatMetrics;
+}
+
+interface CommandOption {
+  name: string;
+  description: string;
+}
+
+const COMMANDS: CommandOption[] = [
+  { name: "/models", description: "Lokales Ollama-Modell auswählen" },
+  { name: "/model", description: "Modell über seinen Namen auswählen" },
+  { name: "/clear", description: "Gespräch und Kontext zurücksetzen" },
+  { name: "/help", description: "Verfügbare Befehle anzeigen" },
+  { name: "/exit", description: "PiCode beenden" },
+];
+
+function formatDuration(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return "—";
+  if (seconds < 60) return `${seconds.toFixed(1)}s`;
+  const minutes = Math.floor(seconds / 60);
+  return `${minutes}m ${(seconds % 60).toFixed(0)}s`;
 }
 
 function App() {
@@ -30,9 +63,20 @@ function App() {
   const [error, setError] = createSignal("");
   const [busy, setBusy] = createSignal(false);
   const [modelPickerOpen, setModelPickerOpen] = createSignal(false);
+  const [commandIndex, setCommandIndex] = createSignal(0);
+  const [toast, setToast] = createSignal("");
+  let toastTimer: ReturnType<typeof setTimeout> | undefined;
 
   const isTooSmall = () =>
     terminal().width < MIN_WIDTH || terminal().height < MIN_HEIGHT;
+
+  const commandMatches = createMemo(() => {
+    const value = draft().trim().toLowerCase();
+    if (!value.startsWith("/") || value.includes(" ")) return [];
+    return COMMANDS.filter((command) => command.name.startsWith(value));
+  });
+
+  const commandMenuOpen = () => commandMatches().length > 0 && !modelPickerOpen() && !busy();
 
   async function refreshModels() {
     try {
@@ -58,9 +102,47 @@ function App() {
     void refreshModels();
   });
 
+  onCleanup(() => {
+    if (toastTimer) clearTimeout(toastTimer);
+  });
+
+  useSelectionHandler((selection) => {
+    const selectedText = selection.getSelectedText();
+    if (!selectedText || !selectedText.trim()) return;
+
+    const copied = renderer.copyToClipboardOSC52(selectedText);
+    const summary = `${selectedText.length} chars Copied to Clipboard!`;
+
+    if (toastTimer) clearTimeout(toastTimer);
+    setToast(copied ? summary : "Clipboard write unavailable");
+    toastTimer = setTimeout(() => setToast(""), 2400);
+  });
+
   useKeyboard((key) => {
     if (key.name === "escape" && modelPickerOpen()) {
       setModelPickerOpen(false);
+      return;
+    }
+
+    if (commandMenuOpen() && (key.name === "up" || key.name === "down")) {
+      const count = commandMatches().length;
+      const delta = key.name === "down" ? 1 : -1;
+      setCommandIndex((current) => (current + delta + count) % count);
+      return;
+    }
+
+    if (commandMenuOpen() && key.name === "tab") {
+      const command = commandMatches()[commandIndex()];
+      if (command) {
+        setDraft(command.name === "/model" ? "/model " : command.name);
+        setCommandIndex(0);
+      }
+      return;
+    }
+
+    if (key.name === "escape" && commandMenuOpen()) {
+      setDraft("");
+      setCommandIndex(0);
       return;
     }
 
@@ -76,15 +158,32 @@ function App() {
     setError("");
   }
 
+  function handleDraftInput(value: string) {
+    setDraft(value);
+    setCommandIndex(0);
+  }
+
   async function handleSubmit(rawValue: string) {
-    const value = rawValue.trim();
+    let value = rawValue.trim();
     if (!value || busy()) return;
+
+    if (value.startsWith("/") && !value.includes(" ")) {
+      const suggestions = commandMatches();
+      const selectedCommand = suggestions[commandIndex()];
+      if (selectedCommand) value = selectedCommand.name;
+    }
 
     setDraft("");
 
     if (value === "/models") {
       await refreshModels();
       setModelPickerOpen(true);
+      return;
+    }
+
+    if (value === "/model") {
+      setDraft("/model ");
+      setError("Modellnamen ergänzen, zum Beispiel: /model qwen3:4b-instruct-2507-q4_K_M");
       return;
     }
 
@@ -147,7 +246,7 @@ function App() {
     ]);
 
     try {
-      const answer = await streamChat({
+      const result = await streamChat({
         baseUrl: OLLAMA_URL,
         model: selectedModel(),
         messages: requestMessages,
@@ -161,9 +260,14 @@ function App() {
         },
       });
 
-      setConversation([...requestMessages, { role: "assistant", content: answer }]);
+      setConversation([...requestMessages, { role: "assistant", content: result.answer }]);
+      setChat((previous) =>
+        previous.map((line) =>
+          line.id === assistantId ? { ...line, metrics: result.metrics } : line,
+        ),
+      );
       setStatus(`Bereit · ${selectedModel()}`);
-      if (!answer) {
+      if (!result.answer) {
         setError("Das Modell hat keinen Antworttext zurückgegeben.");
       }
     } catch (cause) {
@@ -181,128 +285,197 @@ function App() {
   }
 
   return (
-    <Show
-      when={!isTooSmall()}
-      fallback={
-        <box
-          width="100%"
-          height="100%"
-          flexDirection="column"
-          justifyContent="center"
-          alignItems="center"
-          padding={2}
-          gap={1}
-        >
-          <text fg="#BF616A">Terminalfenster zu klein</text>
-          <text fg="#ECEFF4">
-            Aktuelle Größe: {terminal().width} × {terminal().height} Zeichen
-          </text>
-          <text fg="#A3BE8C">
-            Benötigte Mindestgröße: {MIN_WIDTH} × {MIN_HEIGHT} Zeichen
-          </text>
-          <text fg="#AAB4C5">Vergrößere das Terminalfenster und starte PiCode erneut.</text>
-        </box>
-      }
-    >
-      <box width="100%" height="100%" flexDirection="column" padding={1} gap={1}>
-        <box
-          border
-          borderStyle="rounded"
-          borderColor="#5E81AC"
-          padding={1}
-          flexDirection="row"
-          justifyContent="space-between"
-        >
-          <text fg="#88C0D0">PiCode</text>
-          <text fg="#A3BE8C">{selectedModel() || "Kein Modell"} · LOCAL</text>
-        </box>
-
-        <Show
-          when={!modelPickerOpen()}
-          fallback={
-            <box border borderStyle="rounded" borderColor="#5E81AC" padding={1} flexGrow={1} flexDirection="column" gap={1}>
-              <text fg="#88C0D0">Lokale Ollama-Modelle auswählen</text>
-              <Show
-                when={models().length > 0}
-                fallback={<text fg="#EBCB8B">Keine Modelle gefunden. Prüfe, ob Ollama läuft.</text>}
-              >
-                <select
-                  focused
-                  width="100%"
-                  height={Math.max(4, Math.min(12, terminal().height - 13))}
-                  options={models().map((name) => ({
-                    name,
-                    description: name === selectedModel() ? "Aktuell ausgewählt" : "Lokales Ollama-Modell",
-                    value: name,
-                  }))}
-                  onSelect={(_index, option) => {
-                    if (typeof option?.value === "string") {
-                      selectModel(option.value);
-                    }
-                  }}
-                  showDescription={false}
-                  wrapSelection
-                />
-              </Show>
-              <text fg="#AAB4C5">↑/↓ auswählen · Enter bestätigen · Esc schließen</text>
-            </box>
-          }
-        >
-          <scrollbox
-            flexGrow={1}
-            flexBasis={0}
+    <box width="100%" height="100%">
+      <Show
+        when={!isTooSmall()}
+        fallback={
+          <box
+            width="100%"
+            height="100%"
+            flexDirection="column"
+            justifyContent="center"
+            alignItems="center"
+            padding={2}
+            gap={1}
+          >
+            <text fg="#BF616A">Terminalfenster zu klein</text>
+            <text fg="#ECEFF4">
+              Aktuelle Größe: {terminal().width} × {terminal().height} Zeichen
+            </text>
+            <text fg="#A3BE8C">
+              Benötigte Mindestgröße: {MIN_WIDTH} × {MIN_HEIGHT} Zeichen
+            </text>
+            <text fg="#AAB4C5">Vergrößere das Terminalfenster und starte PiCode erneut.</text>
+          </box>
+        }
+      >
+        <box width="100%" height="100%" flexDirection="column" padding={1} gap={1}>
+          <box
             border
             borderStyle="rounded"
-            borderColor="#4C566A"
+            borderColor="#5E81AC"
             padding={1}
-            stickyScroll
-            stickyStart="bottom"
+            flexDirection="row"
+            justifyContent="space-between"
           >
-            <Show when={chat().length === 0}>
-              <box padding={1} gap={1}>
-                <text fg="#88C0D0">Willkommen bei PiCode</text>
-                <text fg="#AAB4C5">Lokaler KI-Chat mit Ollama.</text>
-                <text fg="#AAB4C5">Nutze /models, um ein Modell auszuwählen.</text>
+            <text fg="#88C0D0">PiCode</text>
+            <text fg="#A3BE8C">{selectedModel() || "Kein Modell"} · LOCAL</text>
+          </box>
+
+          <Show
+            when={!modelPickerOpen()}
+            fallback={
+              <box
+                border
+                borderStyle="rounded"
+                borderColor="#5E81AC"
+                padding={1}
+                flexGrow={1}
+                flexDirection="column"
+                gap={1}
+              >
+                <text fg="#88C0D0">Lokale Ollama-Modelle auswählen</text>
+                <Show
+                  when={models().length > 0}
+                  fallback={<text fg="#EBCB8B">Keine Modelle gefunden. Prüfe, ob Ollama läuft.</text>}
+                >
+                  <select
+                    focused
+                    width="100%"
+                    height={Math.max(4, Math.min(12, terminal().height - 13))}
+                    options={models().map((name) => ({
+                      name,
+                      description: name === selectedModel() ? "Aktuell ausgewählt" : "Lokales Ollama-Modell",
+                      value: name,
+                    }))}
+                    onSelect={(_index, option) => {
+                      if (typeof option?.value === "string") {
+                        selectModel(option.value);
+                      }
+                    }}
+                    showDescription={false}
+                    wrapSelection
+                  />
+                </Show>
+                <text fg="#AAB4C5">↑/↓ auswählen · Enter bestätigen · Esc schließen</text>
               </box>
-            </Show>
-            <For each={chat()}>
-              {(line) => (
-                <box flexDirection="column" padding={1} gap={1}>
-                  <text fg={line.role === "user" ? "#88C0D0" : "#A3BE8C"}>
-                    {line.role === "user" ? "Du" : "Assistant"}
-                  </text>
-                  <text fg="#ECEFF4">{line.content || (busy() ? "…" : "")}</text>
+            }
+          >
+            <scrollbox
+              flexGrow={1}
+              flexBasis={0}
+              border
+              borderStyle="rounded"
+              borderColor="#4C566A"
+              padding={1}
+              stickyScroll
+              stickyStart="bottom"
+            >
+              <Show when={chat().length === 0}>
+                <box padding={1} gap={1}>
+                  <text fg="#88C0D0">Willkommen bei PiCode</text>
+                  <text fg="#AAB4C5">Lokaler KI-Chat mit Ollama.</text>
+                  <text fg="#AAB4C5">Nutze /models, um ein Modell auszuwählen.</text>
                 </box>
-              )}
-            </For>
-          </scrollbox>
-        </Show>
+              </Show>
+              <For each={chat()}>
+                {(line) => (
+                  <box flexDirection="column" padding={1} gap={1}>
+                    <text fg={line.role === "user" ? "#88C0D0" : "#A3BE8C"}>
+                      {line.role === "user" ? "Du" : "Assistant"}
+                    </text>
+                    <text fg="#ECEFF4">{line.content || (busy() ? "…" : "")}</text>
+                    <Show when={line.metrics}>
+                      <text fg="#8FBCBB">
+                        {line.metrics?.tokensPerSecond !== null && line.metrics?.tokensPerSecond !== undefined
+                          ? `${line.metrics.tokensPerSecond.toFixed(1)} tok/s`
+                          : "tok/s n/a"}
+                        {" · "}
+                        {formatDuration(line.metrics?.durationSeconds ?? 0)}
+                        {line.metrics?.completionTokens !== null && line.metrics?.completionTokens !== undefined
+                          ? ` · ${line.metrics.completionTokens} Tokens`
+                          : ""}
+                      </text>
+                    </Show>
+                  </box>
+                )}
+              </For>
+            </scrollbox>
+          </Show>
 
-        <Show when={error()}>
-          <text fg="#BF616A">{error()}</text>
-        </Show>
+          <Show when={commandMenuOpen()}>
+            <box
+              border
+              borderStyle="rounded"
+              borderColor="#5E81AC"
+              backgroundColor="#202631"
+              padding={1}
+              flexDirection="column"
+              gap={1}
+              maxHeight={8}
+            >
+              <For each={commandMatches()}>
+                {(command, index) => (
+                  <box
+                    flexDirection="row"
+                    gap={2}
+                    paddingX={1}
+                    backgroundColor={index() === commandIndex() ? "#3B536F" : "#202631"}
+                  >
+                    <text fg={index() === commandIndex() ? "#FFFFFF" : "#88C0D0"}>
+                      {index() === commandIndex() ? "›" : " "}
+                      {command.name}
+                    </text>
+                    <text fg="#AAB4C5">{command.description}</text>
+                  </box>
+                )}
+              </For>
+              <text fg="#AAB4C5">↑/↓ auswählen · Tab ergänzen · Enter ausführen</text>
+            </box>
+          </Show>
 
-        <box border borderStyle="rounded" borderColor="#5E81AC" padding={1}>
-          <input
-            focused={!busy() && !modelPickerOpen()}
-            value={draft()}
-            placeholder={busy() ? "Modell antwortet …" : "Nachricht eingeben oder /help"}
-            onInput={setDraft}
-            onSubmit={(value) => void handleSubmit(value)}
-            width="100%"
-          />
+          <Show when={error()}>
+            <text fg="#BF616A">{error()}</text>
+          </Show>
+
+          <box border borderStyle="rounded" borderColor="#5E81AC" padding={1}>
+            <input
+              focused={!busy() && !modelPickerOpen()}
+              value={draft()}
+              placeholder={busy() ? "Modell antwortet …" : "Nachricht eingeben oder /help"}
+              onInput={handleDraftInput}
+              onSubmit={(value) => void handleSubmit(value)}
+              width="100%"
+            />
+          </box>
+
+          <box flexDirection="row" justifyContent="space-between">
+            <text fg={busy() ? "#EBCB8B" : "#A3BE8C"}>
+              {busy() ? "● Modell arbeitet" : `● ${status()}`}
+            </text>
+            <text fg="#AAB4C5">
+              /models · /clear · /help · {terminal().width}×{terminal().height}
+            </text>
+          </box>
         </box>
+      </Show>
 
-        <box flexDirection="row" justifyContent="space-between">
-          <text fg={busy() ? "#EBCB8B" : "#A3BE8C"}>
-            {busy() ? "● Modell arbeitet" : `● ${status()}`}
-          </text>
-          <text fg="#AAB4C5">
-            /models · /clear · /help · {terminal().width}×{terminal().height}
-          </text>
+      <Show when={toast()}>
+        <box
+          position="absolute"
+          top={1}
+          right={2}
+          zIndex={50}
+          padding={1}
+          backgroundColor="#2E7D5B"
+          border
+          borderStyle="rounded"
+          borderColor="#A3BE8C"
+        >
+          <text fg="#FFFFFF">{toast()}</text>
         </box>
-      </box>
-    </Show>
+      </Show>
+    </box>
   );
 }
 
