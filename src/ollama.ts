@@ -52,11 +52,10 @@ export async function listModels(baseUrl: string): Promise<string[]> {
 
 /**
  * Immediately unloads a model from Ollama's memory.
- * Ollama's generate endpoint unloads the named model when keep_alive is 0
- * and the prompt is empty (the default when prompt is omitted).
+ * Ollama unloads the named model when the prompt is empty and keep_alive is 0.
  */
 export async function unloadModel(baseUrl: string, model: string): Promise<void> {
-  const response = await fetch(\`\${baseUrl}/api/generate\`, {
+  const response = await fetch(`${baseUrl}/api/generate`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -64,6 +63,7 @@ export async function unloadModel(baseUrl: string, model: string): Promise<void>
     },
     body: JSON.stringify({
       model,
+      prompt: "",
       keep_alive: 0,
       stream: false,
     }),
@@ -72,12 +72,11 @@ export async function unloadModel(baseUrl: string, model: string): Promise<void>
   if (!response.ok) {
     const details = await response.text().catch(() => "");
     throw new Error(
-      \`Ollama returned HTTP \${response.status} while unloading \${model}\${details ? \`: \${details}\` : ""}\`,
+      `Ollama returned HTTP ${response.status} while unloading ${model}${details ? `: ${details}` : ""}`,
     );
   }
 
-  // Consume the response so the unload request fully completes before a
-  // different model is allowed to start loading.
+  // Wait for Ollama to finish the unload before another model can load.
   await response.json();
 }
 
