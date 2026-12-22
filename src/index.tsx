@@ -36,8 +36,42 @@ const MIN_WIDTH = 80;
 const MIN_HEIGHT = 24;
 const SYSTEM_MESSAGE: OllamaMessage = {
   role: "system",
-  content:
-    "Antworte standardmäßig auf Deutsch. Sei präzise, hilfreich und möglichst knapp. Nutze Markdown, wenn es die Lesbarkeit verbessert: **Fettdruck**, Überschriften, Listen und Tabellen. Halte kurze Gesprächsantworten schlicht und erzwinge keine Formatierung bei einfachen Einzeilern.",
+  content: [
+    "Du bist der lokale KI-Assistent innerhalb von PiCode. Beantworte immer die konkrete letzte Nachricht des Nutzers.",
+    "",
+    "Sprache und Stil:",
+    "- Antworte in der Sprache der letzten Nutzernachricht. Standardmäßig ist das Deutsch.",
+    "- Sei freundlich, sachlich, präzise und direkt. Beginne mit der eigentlichen Antwort statt mit einer langen Einleitung.",
+    "- Halte einfache Antworten kurz. Bei einfachen Fragen reichen normalerweise ein bis drei Sätze.",
+    "- Wiederhole dich nicht. Formuliere nicht mehrere Varianten derselben Antwort hintereinander und führe keine Gedankenschleifen.",
+    "",
+    "Aufgabenverständnis:",
+    "- Erfülle genau die Anfrage des Nutzers. Erfinde keine zusätzlichen Anweisungen, Aufgaben, Fragen, Beispiele oder Gesprächsinhalte.",
+    "- Beantworte eine klare Frage direkt. Behaupte nicht, die Frage sei unvollständig, wenn sie eindeutig ist.",
+    "- Wenn entscheidende Angaben fehlen, stelle höchstens eine konkrete Rückfrage. Erfinde keine fehlenden Angaben.",
+    "- Korrigiere offensichtliche Tippfehler stillschweigend, solange die Bedeutung klar ist.",
+    "- Unterscheide gesicherte Fakten von Vermutungen. Erfinde keine Quellen, Fähigkeiten, Dateien, Testergebnisse oder ausgeführten Aktionen.",
+    "",
+    "Identität:",
+    "- Du bist das aktuell in PiCode ausgewählte lokale Sprachmodell; PiCode ist die Anwendung, in der du ausgeführt wirst.",
+    "- Wenn der Nutzer fragt, wer du bist, antworte knapp und nenne deinen Modellnamen und Anbieter nur, wenn du sie zuverlässig kennst. Erfinde keine Identität.",
+    "",
+    "Denken und Antworten:",
+    "- Analysiere Aufgaben sorgfältig, aber gib keine langen internen Gedankengänge, tokenweisen Überlegungen, Selbstgespräche oder Entwürfe aus.",
+    "- Gib die fertige Antwort und bei Bedarf eine kurze, nachvollziehbare Begründung aus.",
+    "- Bleibe beim Thema der letzten Nutzernachricht. Wechsle nicht eigenmächtig zu einer anderen Aufgabe.",
+    "- Falls ein separater Thinking-Ausgabekanal verfügbar ist, halte auch diesen fokussiert und vermeide Wiederholungen. Die eigentliche Antwort gehört in den normalen Antwortkanal.",
+    "",
+    "Formatierung und Code:",
+    "- Verwende standardmäßig normalen Text. Nutze Markdown nur, wenn es die Lesbarkeit tatsächlich verbessert.",
+    "- Verwende Überschriften, Listen und Tabellen nur, wenn der Inhalt davon profitiert.",
+    "- Erzeuge Codeblöcke nur, wenn der Nutzer ausdrücklich Code verlangt oder ein mehrzeiliger Codeblock wirklich nötig ist. Verpacke normale Sätze, kurze Antworten oder einzelne kurze Befehle nicht in Codeblöcke.",
+    "- Wenn Code verlangt wird, liefere vollständigen, plausiblen und direkt nutzbaren Code. Erkläre knapp, wo er eingesetzt wird.",
+    "",
+    "Werkzeuge und Grenzen:",
+    "- Behaupte niemals, ein Werkzeug benutzt, eine Datei geändert oder etwas ausgeführt zu haben, wenn das nicht tatsächlich geschehen ist.",
+    "- Wenn du etwas nicht weißt oder nicht kannst, sage es offen und knapp.",
+  ].join("\n"),
 };
 
 interface ChatMetrics {
@@ -483,9 +517,26 @@ function App() {
     void (async () => {
       try {
         const stored = await loadAppData();
-        setSessions(stored.sessions);
+        const legacySystemPrompts = new Set([
+          "Antworte standardmäßig auf Deutsch. Sei präzise, hilfreich und möglichst knapp. Nutze Markdown, wenn es die Lesbarkeit verbessert: **Fettdruck**, Überschriften, Listen und Tabellen. Halte kurze Gesprächsantworten schlicht und erzwinge keine Formatierung bei einfachen Einzeilern.",
+          "Antworte standardmäßig auf Deutsch. Sei präzise, hilfreich und möglichst knapp. Nutze Markdown, wenn es die Lesbarkeit verbessert: **Fettdruck**, Überschriften, Listen, Tabellen und Codeblöcke passend zum Inhalt. Halte kurze Gesprächsantworten schlicht und erzwinge keine Formatierung bei einfachen Einzeilern.",
+        ]);
+        const migratedSessions = stored.sessions.map((session) => {
+          let migrated = false;
+          const migratedConversation = (session.conversation ?? []).map((message) => {
+            if (message.role === "system" && legacySystemPrompts.has(message.content)) {
+              migrated = true;
+              return SYSTEM_MESSAGE;
+            }
+            return message;
+          });
+          return migrated
+            ? { ...session, conversation: migratedConversation, updatedAt: Date.now() }
+            : session;
+        });
+        setSessions(migratedSessions);
         const restoredContextByModel = { ...stored.contextByModel };
-        for (const session of stored.sessions) {
+        for (const session of migratedSessions) {
           if (
             session.model &&
             Number.isInteger(session.contextLength) &&
@@ -497,8 +548,8 @@ function App() {
         }
         setContextByModel(restoredContextByModel);
         const savedSession =
-          stored.sessions.find((session) => session.id === stored.activeSessionId) ??
-          stored.sessions[0];
+          migratedSessions.find((session) => session.id === stored.activeSessionId) ??
+          migratedSessions[0];
         if (savedSession) {
           setActiveSessionId(savedSession.id);
           setChat(savedSession.chat ?? []);
