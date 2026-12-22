@@ -48,7 +48,7 @@ bun run typecheck
 
 The system prompt asks models to use Markdown when it improves readability, while keeping short conversational replies plain. Assistant responses are rendered as Markdown, including headings, bold and italic text, lists, links, block quotes, tables and fenced code blocks. Markdown is rendered while tokens arrive, so formatting appears during generation rather than only after the response is complete. Code fences are displayed as code blocks; syntax coloring is available for languages supported by the installed OpenTUI Tree-sitter grammars.
 
-Conversation messages are kept in memory for the current PiCode process. They are sent back to Ollama on each turn so the model has the conversation context. Sessions are not persisted yet.
+Chats are stored locally in `$XDG_DATA_HOME/picode/picode.json` (or `~/.local/share/picode/picode.json` when `XDG_DATA_HOME` is not set). Each chat keeps its own title, model, visible messages and compacted model context. The active chat and per-model context settings are restored on startup. The data file is written atomically with owner-only file permissions.
 
 ## Text selection and clipboard
 
@@ -75,6 +75,10 @@ Override the Ollama URL or context length with environment variables:
 ```bash
 PICODE_OLLAMA_URL=http://127.0.0.1:11434 PICODE_CONTEXT=8192 bun run start
 ```
+
+The default context length is 8192 tokens. Use `/context` to choose 2048, 4096, 8192, 16384 or 32768 tokens, or set a custom value with `/context NUMBER` (1024–32768). The chosen context length is saved separately per model and sent as Ollama's `num_ctx` option. Larger context windows consume more RAM.
+
+Use `/new [TITLE]` to create another chat and `/chats` to switch between saved chats. `/compact` manually summarizes the older conversation. PiCode also starts automatic compaction when its rough character-based token estimate reaches 72% of the configured context window. Compaction replaces older turns in the model context with a structured summary and retains a recent tail verbatim; the original visible chat remains available. Prompts before the compaction boundary are kept visible but cannot be edited against the compacted context.
 
 The default context length is 8192 tokens. Before each chat request, PiCode checks the selected model's thinking metadata via Ollama's `/api/show`. Thinking is enabled at the model's default level (or the lowest available level when no default is advertised) only when supported. Thinking chunks are rendered separately from the final assistant answer. If the endpoint is unavailable or the model does not advertise thinking support, PiCode uses the model default and reports the detected status. When you switch models, PiCode first asks Ollama to unload the previously used model and only then allows the next model to load.
 
