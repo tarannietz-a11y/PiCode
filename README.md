@@ -46,6 +46,8 @@ bun run typecheck
 - Type `/help` to show available commands.
 - Type `/exit` or press Ctrl+C to quit.
 
+Assistant responses are rendered as Markdown, including headings, bold and italic text, lists, links, block quotes, tables and fenced code blocks. Markdown is rendered while tokens arrive, so formatting appears during generation rather than only after the response is complete. Code fences are displayed as code blocks; syntax coloring is available for languages supported by the installed OpenTUI Tree-sitter grammars.
+
 Conversation messages are kept in memory for the current PiCode process. They are sent back to Ollama on each turn so the model has the conversation context. Sessions are not persisted yet.
 
 ## Text selection and clipboard
