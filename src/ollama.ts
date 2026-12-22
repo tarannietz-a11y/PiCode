@@ -87,6 +87,13 @@ interface ChatChunk {
   total_duration?: number;
 }
 
+interface NonStreamingChatResponse {
+  message?: {
+    content?: string;
+  };
+  error?: string;
+}
+
 export interface ChatMetrics {
   loadDurationSeconds: number | null;
   generationDurationSeconds: number | null;
@@ -291,6 +298,7 @@ export interface CompactionResult {
   summary: string | null;
   removedMessages: number;
   keptMessages: number;
+  retainedStartIndex: number | null;
 }
 
 /** Approximate estimate used only for compaction thresholds; Ollama does not expose a tokenizer API. */
@@ -329,6 +337,7 @@ export async function compactConversation(options: {
       summary: null,
       removedMessages: 0,
       keptMessages: dialogue.length,
+      retainedStartIndex: null,
     };
   }
 
@@ -339,6 +348,7 @@ export async function compactConversation(options: {
       summary: null,
       removedMessages: 0,
       keptMessages: dialogue.length,
+      retainedStartIndex: null,
     };
   }
 
@@ -359,6 +369,7 @@ export async function compactConversation(options: {
       summary: null,
       removedMessages: 0,
       keptMessages: dialogue.length,
+      retainedStartIndex: null,
     };
   }
 
@@ -424,5 +435,6 @@ export async function compactConversation(options: {
     summary,
     removedMessages: olderMessages.length,
     keptMessages: recentMessages.length,
+    retainedStartIndex: systemMessages.length + splitIndex,
   };
 }
