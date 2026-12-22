@@ -593,13 +593,13 @@ function App() {
 
           <box border borderStyle="rounded" borderColor="#5E81AC" padding={1}>
             <input
-              focused={!busy() && !modelPickerOpen()}
+              focused={!modelPickerOpen()}
               value={draft()}
               placeholder={
-                busy()
-                  ? "Modell antwortet …"
-                  : editingPromptId()
-                    ? "Prompt bearbeiten und Enter drücken"
+                editingPromptId()
+                  ? "Prompt bearbeiten und Enter drücken"
+                  : busy()
+                    ? "Nächsten Prompt schreiben …"
                     : "Nachricht eingeben oder /help"
               }
               onInput={handleDraftInput}
