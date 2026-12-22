@@ -21,7 +21,8 @@ const MIN_WIDTH = 80;
 const MIN_HEIGHT = 24;
 const SYSTEM_MESSAGE: OllamaMessage = {
   role: "system",
-  content: "Antworte standardmäßig auf Deutsch. Sei präzise, hilfreich und möglichst knapp.",
+  content:
+    "Antworte standardmäßig auf Deutsch. Sei präzise, hilfreich und möglichst knapp. Nutze Markdown, wenn es die Lesbarkeit verbessert: **Fettdruck**, Überschriften, Listen, Tabellen und Codeblöcke passend zum Inhalt. Halte kurze Gesprächsantworten schlicht und erzwinge keine Formatierung bei einfachen Einzeilern.",
 };
 
 interface ChatMetrics {
