@@ -100,6 +100,7 @@ function App() {
   const [modelPickerOpen, setModelPickerOpen] = createSignal(false);
   const [commandIndex, setCommandIndex] = createSignal(0);
   const [toast, setToast] = createSignal("");
+  const [expandedThinkingIds, setExpandedThinkingIds] = createSignal<string[]>([]);
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
   let activeModel: string | null = null;
 
@@ -579,21 +580,25 @@ function App() {
                     <box flexDirection="column" padding={1} gap={1}>
                       <text fg="#A3BE8C">Assistant</text>
                       <Show when={(line.thinking ?? "").length > 0 || (streamingAssistantId() === line.id && line.thinkingMode === "enabled")}>
-                        <box
-                          border
-                          borderStyle="rounded"
-                          borderColor="#5E81AC"
-                          padding={1}
-                          flexDirection="column"
-                          gap={1}
-                        >
-                          <text fg="#88C0D0">Thinking</text>
-                          <markdown
-                            width="100%"
-                            content={line.thinking || "Denke nach …"}
-                            syntaxStyle={markdownSyntaxStyle}
-                            conceal
-                          />
+                        <box flexDirection="column" gap={1}>
+                          <box
+                            flexDirection="row"
+                            onMouseDown={(event) => {
+                              if (event.button !== 0 || event.isDragging) return;
+                              setExpandedThinkingIds((current) =>
+                                current.includes(line.id)
+                                  ? current.filter((id) => id !== line.id)
+                                  : [...current, line.id],
+                              );
+                            }}
+                          >
+                            <text fg="#EBCB8B">
+                              {(expandedThinkingIds().includes(line.id) ? "▾ " : "▸ ") + "Thinking ..."}
+                            </text>
+                          </box>
+                          <Show when={expandedThinkingIds().includes(line.id)}>
+                            <text fg="#AAB4C5" selectable>{line.thinking || "Denke nach …"}</text>
+                          </Show>
                         </box>
                       </Show>
                       <markdown
