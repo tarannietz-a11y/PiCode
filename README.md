@@ -52,9 +52,9 @@ Conversation messages are kept in memory for the current PiCode process. They ar
 
 OpenTUI's mouse text selection is enabled for chat messages. When a selection is completed, PiCode writes to the local system clipboard through the native Wayland/X11 backend when available, with terminal OSC 52 as a fallback. A notification appears in the upper-right corner and reports clipboard failures.
 
-## Response metrics
+## Response details
 
-After each assistant response, PiCode displays the generation rate in tokens per second and the total duration reported by Ollama. When available, it also displays the completion token count.
+Below each generated assistant response, PiCode displays the exact Ollama model used for that answer. It also shows model load time, generation time, generation rate, total request duration and, when available, the completion token count.
 
 ## Terminal size
 
