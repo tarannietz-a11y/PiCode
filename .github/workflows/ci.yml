@@ -11,6 +11,10 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          # API-created commits in this repository can be unavailable as
+          # fetch-by-SHA wants; fetch the branch ref instead.
+          ref: main
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
         with:
