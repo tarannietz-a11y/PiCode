@@ -49,6 +49,38 @@ export async function listModels(baseUrl: string): Promise<string[]> {
     .sort((a, b) => a.localeCompare(b));
 }
 
+
+/**
+ * Immediately unloads a model from Ollama's memory.
+ * Ollama's generate endpoint unloads the named model when keep_alive is 0
+ * and the prompt is empty (the default when prompt is omitted).
+ */
+export async function unloadModel(baseUrl: string, model: string): Promise<void> {
+  const response = await fetch(\`\${baseUrl}/api/generate\`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "application/json",
+    },
+    body: JSON.stringify({
+      model,
+      keep_alive: 0,
+      stream: false,
+    }),
+  });
+
+  if (!response.ok) {
+    const details = await response.text().catch(() => "");
+    throw new Error(
+      \`Ollama returned HTTP \${response.status} while unloading \${model}\${details ? \`: \${details}\` : ""}\`,
+    );
+  }
+
+  // Consume the response so the unload request fully completes before a
+  // different model is allowed to start loading.
+  await response.json();
+}
+
 export interface StreamChatOptions {
   baseUrl: string;
   model: string;
@@ -73,7 +105,7 @@ export async function streamChat(options: StreamChatOptions): Promise<StreamChat
       messages: options.messages,
       stream: true,
       think: false,
-      keep_alive: "30m",
+      keep_alive: "2m",
       options: {
         num_ctx: options.contextLength,
       },
