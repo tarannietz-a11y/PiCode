@@ -613,6 +613,7 @@ function App() {
         return;
       }
       setBusy(true);
+      activeModel = selectedModel();
       setStatus("Komprimiere älteren Gesprächsverlauf …");
       try {
         const result = await compactConversation({
@@ -755,7 +756,7 @@ function App() {
     const userMessageId = crypto.randomUUID();
     const assistantId = crypto.randomUUID();
     setStreamingAssistantId(assistantId);
-    setChat([
+    const pendingChat: ChatLine[] = [
       ...baseChat,
       {
         id: userMessageId,
@@ -764,7 +765,9 @@ function App() {
         conversationStartIndex: baseConversation.length,
       },
       { id: assistantId, role: "assistant", content: "", model: requestModel, thinking: "" },
-    ]);
+    ];
+    setChat(pendingChat);
+    updateActiveSession(pendingChat, requestMessages);
 
     try {
       const result = await streamChat({
