@@ -1,0 +1,81 @@
+# PiCode
+
+A lightweight, local-first Ollama chat TUI for Raspberry Pi and Linux.
+
+PiCode uses TypeScript, Bun, SolidJS and OpenTUI. It talks directly to Ollama's native HTTP API; no cloud API, OpenCode server or proxy is required.
+
+## Requirements
+
+- Linux ARM64 or x86_64
+- Bun 1.3.14 or newer
+- Ollama running locally
+- At least one model pulled with Ollama
+
+## Install
+
+```bash
+git clone https://github.com/tarannietz-a11y/PiCode.git
+cd PiCode
+bun install
+bun run start
+```
+
+For development with automatic restarts:
+
+```bash
+bun run dev
+```
+
+Type-check the project:
+
+```bash
+bun run typecheck
+```
+
+## Usage
+
+- Type a message and press Enter to chat.
+- Type `/models` to open the interactive local model picker.
+- Use Up/Down and Enter to select a model; Escape closes the picker.
+- Type `/model MODEL_NAME` to select a model by its exact Ollama name.
+- Type `/clear` to clear the current conversation context.
+- Type `/help` to show available commands.
+- Type `/exit` or press Ctrl+C to quit.
+
+Conversation messages are kept in memory for the current PiCode process. They are sent back to Ollama on each turn so the model has the conversation context. Sessions are not persisted yet.
+
+## Terminal size
+
+PiCode requires a terminal of at least **80 columns × 24 rows**. If the terminal is smaller, PiCode displays a full-screen warning showing both the current and required dimensions instead of rendering a clipped chat interface.
+
+## Ollama configuration
+
+By default, PiCode connects to:
+
+```text
+http://127.0.0.1:11434
+```
+
+Override the Ollama URL or context length with environment variables:
+
+```bash
+PICODE_OLLAMA_URL=http://127.0.0.1:11434 PICODE_CONTEXT=8192 bun run start
+```
+
+The default context length is 8192 tokens. PiCode currently sends non-thinking chat requests and keeps the model loaded for 30 minutes after use.
+
+## Current scope (0.1.0)
+
+- OpenTUI + SolidJS terminal interface
+- Terminal-size guard with current and minimum dimensions
+- Local model discovery through Ollama
+- Interactive `/models` picker
+- Streaming chat through Ollama's native `/api/chat` endpoint
+- Conversation context maintained during the current session
+- `/model`, `/clear`, `/help` and `/exit` commands
+
+Agent tools, persistent sessions, project context and editing capabilities are intentionally not part of this first version.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
