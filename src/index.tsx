@@ -2,6 +2,8 @@ import {
   createClipboard,
   createHostClipboard,
   createRendererClipboardAdapter,
+  RGBA,
+  SyntaxStyle,
 } from "@opentui/core";
 import {
   render,
@@ -62,6 +64,21 @@ function formatDuration(seconds: number): string {
 function App() {
   const renderer = useRenderer();
   const terminal = useTerminalDimensions();
+  const markdownSyntaxStyle = SyntaxStyle.fromStyles(
+    {
+      "markup.heading.1": { fg: RGBA.fromHex("#88C0D0"), bold: true },
+      "markup.heading.2": { fg: RGBA.fromHex("#81A1C1"), bold: true },
+      "markup.heading.3": { fg: RGBA.fromHex("#8FBCBB"), bold: true },
+      "markup.bold": { fg: RGBA.fromHex("#ECEFF4"), bold: true },
+      "markup.italic": { fg: RGBA.fromHex("#D8DEE9"), italic: true },
+      "markup.list": { fg: RGBA.fromHex("#88C0D0") },
+      "markup.raw": { fg: RGBA.fromHex("#EBCB8B") },
+      "markup.link": { fg: RGBA.fromHex("#88C0D0"), underline: true },
+      "markup.quote": { fg: RGBA.fromHex("#AAB4C5"), italic: true },
+      default: { fg: RGBA.fromHex("#ECEFF4") },
+    },
+    renderer.nativeScene,
+  );
   const clipboard = createClipboard({
     host: createHostClipboard(),
     terminal: createRendererClipboardAdapter(renderer),
@@ -76,6 +93,7 @@ function App() {
   const [status, setStatus] = createSignal("Verbinde mit Ollama …");
   const [error, setError] = createSignal("");
   const [busy, setBusy] = createSignal(false);
+  const [streamingAssistantId, setStreamingAssistantId] = createSignal<string | null>(null);
   const [modelPickerOpen, setModelPickerOpen] = createSignal(false);
   const [commandIndex, setCommandIndex] = createSignal(0);
   const [toast, setToast] = createSignal("");
@@ -353,6 +371,7 @@ function App() {
 
     const userMessageId = crypto.randomUUID();
     const assistantId = crypto.randomUUID();
+    setStreamingAssistantId(assistantId);
     setChat([
       ...baseChat,
       {
@@ -399,6 +418,7 @@ function App() {
       setStatus("Anfrage fehlgeschlagen");
       setError(message);
     } finally {
+      setStreamingAssistantId(null);
       setBusy(false);
     }
   }
@@ -519,7 +539,24 @@ function App() {
                   ) : (
                     <box flexDirection="column" padding={1} gap={1}>
                       <text fg="#A3BE8C">Assistant</text>
-                      <text fg="#ECEFF4" selectable>{line.content || (busy() ? "…" : "")}</text>
+                      <markdown
+                        width="100%"
+                        content={line.content || (busy() ? "…" : "")}
+                        syntaxStyle={markdownSyntaxStyle}
+                        conceal
+                        streaming={streamingAssistantId() === line.id}
+                        tableOptions={{
+                          style: "grid",
+                          widthMode: "full",
+                          columnFitter: "balanced",
+                          wrapMode: "word",
+                          cellPaddingX: 1,
+                          cellPaddingY: 0,
+                          borderStyle: "rounded",
+                          borderColor: "#4C566A",
+                          selectable: true,
+                        }}
+                      />
                       <Show when={line.model}>
                         <text fg="#AAB4C5">Modell: {line.model}</text>
                       </Show>
