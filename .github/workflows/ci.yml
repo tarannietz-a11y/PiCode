@@ -9,12 +9,11 @@ jobs:
   typecheck:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          # API-created commits in this repository can be unavailable as
-          # fetch-by-SHA wants; fetch the branch ref instead.
-          ref: main
+      - name: Download source archive
+        run: |
+          set -euo pipefail
+          curl -fsSL "https://github.com/${GITHUB_REPOSITORY}/archive/${GITHUB_REF}.tar.gz" -o "$RUNNER_TEMP/picode.tar.gz"
+          tar -xzf "$RUNNER_TEMP/picode.tar.gz" --strip-components=1
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
         with:
