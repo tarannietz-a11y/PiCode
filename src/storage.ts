@@ -12,6 +12,7 @@ export interface ChatLine {
   metrics?: ChatMetrics;
   thinking?: string;
   thinkingMode?: "enabled" | "unsupported" | "default";
+  interrupted?: boolean;
 }
 
 export interface ChatSession {
