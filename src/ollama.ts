@@ -324,6 +324,7 @@ export async function compactConversation(options: {
   messages: OllamaMessage[];
   contextLength: number;
   force?: boolean;
+  keepTokens?: number;
 }): Promise<CompactionResult> {
   const messages = options.messages;
   const systemMessages = messages.filter((message) => message.role === "system");
@@ -352,7 +353,23 @@ export async function compactConversation(options: {
     };
   }
 
-  const keepTokens = Math.max(256, Math.min(2048, Math.floor(options.contextLength * 0.25)));
+  const configuredKeepTokens = Number.parseInt(
+    process.env.PICODE_COMPACTION_KEEP_TOKENS ?? "",
+    10,
+  );
+  const requestedKeepTokens = options.keepTokens ??
+    (Number.isInteger(configuredKeepTokens) && configuredKeepTokens > 0
+      ? configuredKeepTokens
+      : undefined);
+  const maximumKeepTokens = Math.max(128, Math.floor(options.contextLength * 0.75));
+  const defaultKeepTokens = Math.max(
+    256,
+    Math.min(2048, Math.floor(options.contextLength * 0.25)),
+  );
+  const keepTokens = Math.max(
+    128,
+    Math.min(maximumKeepTokens, requestedKeepTokens ?? defaultKeepTokens),
+  );
   let splitIndex = dialogue.length;
   let keptTokens = 0;
   for (let index = dialogue.length - 1; index >= 0; index -= 1) {
@@ -378,7 +395,7 @@ export async function compactConversation(options: {
   const summaryPrompt: OllamaMessage = {
     role: "system",
     content:
-      "Du bist der Gesprächsverlauf-Komprimierer von PiCode. Erstelle eine präzise, eigenständig verständliche Zusammenfassung der älteren Unterhaltung auf Deutsch. Bewahre Ziele, Anforderungen, wichtige Fakten, technische Details, Entscheidungen, Präferenzen, offene Probleme und nächste Schritte. Erhalte exakte Modellnamen, Dateipfade, Befehle und Zahlen, wenn sie wichtig sind. Unterscheide erledigte von offenen Aufgaben. Erfinde nichts. Nutze eine klare Markdown-Struktur mit den Abschnitten Ziel, Wichtiger Kontext, Entscheidungen und Stand / nächste Schritte. Gib ausschließlich die Zusammenfassung aus.",
+      "Du bist der Compaction-Komprimierer von PiCode. Erstelle eine präzise, eigenständig verständliche Handoff-Zusammenfassung auf Deutsch, mit der ein anderer Agent die Arbeit ohne den alten Chat fortsetzen kann. Berücksichtige ausdrücklich auch frühere Compaction-Zusammenfassungen und führe sie mit den seitdem hinzugekommenen Informationen zusammen; ältere Zusammenfassungen dürfen nicht einfach verloren gehen. Bewahre Ziele und Anforderungen, getroffene Entscheidungen, erledigte Arbeit, aktive oder laufende Arbeit, Blocker, nächste Schritte sowie relevante Dateien. Erhalte exakte Modellnamen, Dateipfade, Befehle, Konfigurationswerte und Zahlen, wenn sie wichtig sind. Unterscheide klar zwischen erledigt, aktiv und offen. Die aktuelle Benutzeranfrage wird nach der Compaction separat an den Kontext angehängt und gehört nicht in diese Summary. Erfinde nichts; kennzeichne Unbekanntes als unbekannt. Nutze exakt diese Markdown-Abschnitte: ## Objective, ## Decisions, ## Completed work, ## Active work, ## Blockers, ## Next move, ## Relevant files. Schreibe bei nicht vorhandenen Informationen 'Keine bekannt'. Gib ausschließlich die Zusammenfassung aus.",
   };
 
   const response = await fetch(options.baseUrl + "/api/chat", {
