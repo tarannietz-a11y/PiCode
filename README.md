@@ -35,6 +35,8 @@ bun run typecheck
 ## Usage
 
 - Type a message and press Enter to chat.
+- Your prompts appear in separate bordered boxes in the conversation.
+- Press Up in an empty composer to edit the latest prompt; use Up/Down to move through prompt history, Enter to replace that turn and regenerate, or Escape to cancel.
 - Type `/` to open command suggestions above the composer.
 - Use Up/Down to navigate command suggestions, Tab to complete, and Enter to run.
 - Type `/models` to open the interactive local model picker.
@@ -82,6 +84,7 @@ The default context length is 8192 tokens. PiCode sends non-thinking chat reques
 - Interactive `/models` picker and inline slash-command suggestions
 - Streaming chat through Ollama's native `/api/chat` endpoint
 - Conversation context maintained during the current session
+- Editable prompt history with turn replacement and regeneration
 - Automatic copy-on-selection using OSC 52, with a transient toast
 - Per-response tokens/second, duration and completion-token metrics
 - `/model`, `/clear`, `/help` and `/exit` commands
