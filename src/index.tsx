@@ -23,8 +23,10 @@ const SYSTEM_MESSAGE: OllamaMessage = {
 };
 
 interface ChatMetrics {
+  loadDurationSeconds: number | null;
+  generationDurationSeconds: number | null;
   tokensPerSecond: number | null;
-  durationSeconds: number;
+  totalDurationSeconds: number;
   completionTokens: number | null;
 }
 
@@ -432,13 +434,27 @@ function App() {
                     <text fg="#ECEFF4" selectable>{line.content || (busy() ? "…" : "")}</text>
                     <Show when={line.metrics}>
                       <text fg="#8FBCBB">
-                        {line.metrics?.tokensPerSecond !== null && line.metrics?.tokensPerSecond !== undefined
-                          ? `${line.metrics.tokensPerSecond.toFixed(1)} tok/s`
-                          : "tok/s n/a"}
-                        {" · "}
-                        {formatDuration(line.metrics?.durationSeconds ?? 0)}
+                        {"Load: " + (
+                          line.metrics?.loadDurationSeconds !== null &&
+                          line.metrics?.loadDurationSeconds !== undefined
+                            ? formatDuration(line.metrics.loadDurationSeconds)
+                            : "n/a"
+                        )}
+                        {" · Gen: " + (
+                          line.metrics?.generationDurationSeconds !== null &&
+                          line.metrics?.generationDurationSeconds !== undefined
+                            ? formatDuration(line.metrics.generationDurationSeconds)
+                            : "n/a"
+                        )}
+                        {" · " + (
+                          line.metrics?.tokensPerSecond !== null &&
+                          line.metrics?.tokensPerSecond !== undefined
+                            ? line.metrics.tokensPerSecond.toFixed(1) + " tok/s"
+                            : "tok/s n/a"
+                        )}
+                        {" · Total: " + formatDuration(line.metrics?.totalDurationSeconds ?? 0)}
                         {line.metrics?.completionTokens !== null && line.metrics?.completionTokens !== undefined
-                          ? ` · ${line.metrics.completionTokens} Tokens`
+                          ? " · " + line.metrics.completionTokens + " Tokens"
                           : ""}
                       </text>
                     </Show>
