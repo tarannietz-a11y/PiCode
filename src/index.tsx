@@ -317,7 +317,7 @@ function App() {
             id: crypto.randomUUID(),
             title: "Neuer Chat",
             model: "",
-            contextLength: CONTEXT_LENGTH,
+            contextLength: currentContextLength(),
             createdAt: now,
             updatedAt: now,
             chat: [],
@@ -377,6 +377,21 @@ function App() {
   });
 
   useKeyboard((key) => {
+    if (key.name === "escape" && (chatPickerOpen() || contextPickerOpen())) {
+      setChatPickerOpen(false);
+      setContextPickerOpen(false);
+      return;
+    }
+
+    if (key.name === "/" && (modelPickerOpen() || chatPickerOpen() || contextPickerOpen())) {
+      setModelPickerOpen(false);
+      setChatPickerOpen(false);
+      setContextPickerOpen(false);
+      setDraft("/");
+      setCommandIndex(0);
+      return;
+    }
+
     if (key.name === "/" && modelPickerOpen()) {
       setModelPickerOpen(false);
       setDraft("/");
@@ -423,7 +438,9 @@ function App() {
       !busy() &&
       (!draft().trim() || editingPromptId())
     ) {
-      const prompts = chat().filter((line) => line.role === "user");
+      const prompts = chat().filter(
+        (line) => line.role === "user" && line.conversationStartIndex !== undefined,
+      );
       const currentIndex = editingPromptId()
         ? prompts.findIndex((line) => line.id === editingPromptId())
         : prompts.length;
@@ -437,7 +454,9 @@ function App() {
     }
 
     if (key.name === "down" && editingPromptId() && !busy()) {
-      const prompts = chat().filter((line) => line.role === "user");
+      const prompts = chat().filter(
+        (line) => line.role === "user" && line.conversationStartIndex !== undefined,
+      );
       const currentIndex = prompts.findIndex((line) => line.id === editingPromptId());
       const target = prompts[currentIndex + 1];
       if (target) {
@@ -477,7 +496,8 @@ function App() {
 
     setSelectedModel(name);
     setStatus(`Modell: ${name}`);
-    setError('');
+    setError("");
+    updateActiveSession();
   }
 
   function handleDraftInput(value: string) {
@@ -528,12 +548,92 @@ function App() {
       return;
     }
 
+    if (value === "/new" || value.startsWith("/new ")) {
+      const title = value.slice("/new".length).trim() || "Neuer Chat";
+      createSession(title);
+      return;
+    }
+
+    if (value === "/chats") {
+      setChatPickerOpen(true);
+      setModelPickerOpen(false);
+      setContextPickerOpen(false);
+      return;
+    }
+
+    if (value === "/context") {
+      setContextPickerOpen(true);
+      setChatPickerOpen(false);
+      setModelPickerOpen(false);
+      return;
+    }
+
+    if (value.startsWith("/context ")) {
+      const requested = Number.parseInt(value.slice("/context ".length).trim(), 10);
+      if (!Number.isInteger(requested) || requested < 1024 || requested > 32768) {
+        setError("Kontextgröße muss eine ganze Zahl zwischen 1024 und 32768 sein.");
+      } else {
+        setModelContextLength(requested);
+      }
+      return;
+    }
+
+    if (value === "/compact") {
+      if (!selectedModel()) {
+        setError("Wähle zuerst ein Modell aus.");
+        return;
+      }
+      setBusy(true);
+      setStatus("Komprimiere älteren Gesprächsverlauf …");
+      try {
+        const result = await compactConversation({
+          baseUrl: OLLAMA_URL,
+          model: selectedModel(),
+          messages: conversation(),
+          contextLength: currentContextLength(),
+          force: true,
+        });
+        if (!result.compacted || result.retainedStartIndex === null) {
+          setStatus("Zu wenig Gesprächsverlauf für eine Compaction.");
+          return;
+        }
+        const compactedChat = [
+          ...remapChatAfterCompaction(chat(), result.retainedStartIndex),
+          {
+            id: crypto.randomUUID(),
+            role: "assistant" as const,
+            content:
+              "Kontext komprimiert. Ältere Nachrichten wurden zusammengefasst; die letzten " +
+              result.keptMessages +
+              " Nachrichten bleiben unverändert im Modellkontext.",
+            model: "PiCode",
+          },
+        ];
+        setConversation(result.messages);
+        setChat(compactedChat);
+        setStatus(
+          "Compaction abgeschlossen · " +
+            result.removedMessages +
+            " ältere Nachrichten zusammengefasst",
+        );
+        updateActiveSession(compactedChat, result.messages);
+      } catch (cause) {
+        const message = cause instanceof Error ? cause.message : String(cause);
+        setError(message);
+        setStatus("Compaction fehlgeschlagen");
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
+
     if (value === "/clear") {
       setChat([]);
       setConversation([SYSTEM_MESSAGE]);
       setEditingPromptId(null);
       setError("");
       setStatus("Gesprächskontext zurückgesetzt");
+      updateActiveSession([], [SYSTEM_MESSAGE]);
       return;
     }
 
@@ -544,7 +644,7 @@ function App() {
           id: crypto.randomUUID(),
           role: "assistant",
           content:
-            "Befehle:\n/models  Modelle anzeigen und auswählen\n/model NAME  Modell direkt auswählen\n/clear  Gesprächskontext zurücksetzen\n/help  Hilfe anzeigen\n/exit  PiCode beenden",
+            "Befehle:\n/chats  Gespeicherte Chats öffnen\n/new [TITEL]  Neuen Chat erstellen\n/context [TOKENS]  Kontextgröße einstellen\n/compact  Älteren Verlauf komprimieren\n/models  Modelle anzeigen und auswählen\n/model NAME  Modell direkt auswählen\n/clear  Aktuellen Chat leeren\n/help  Hilfe anzeigen\n/exit  PiCode beenden",
         },
       ]);
       return;
@@ -581,6 +681,40 @@ function App() {
         baseChat = baseChat.slice(0, targetIndex);
       }
       setEditingPromptId(null);
+    }
+
+    if (shouldCompactConversation(baseConversation, currentContextLength())) {
+      setStatus("Kontext fast voll · Compaction läuft …");
+      try {
+        const compacted = await compactConversation({
+          baseUrl: OLLAMA_URL,
+          model: requestModel,
+          messages: baseConversation,
+          contextLength: currentContextLength(),
+        });
+        if (compacted.compacted && compacted.retainedStartIndex !== null) {
+          baseConversation = compacted.messages;
+          baseChat = [
+            ...remapChatAfterCompaction(baseChat, compacted.retainedStartIndex),
+            {
+              id: crypto.randomUUID(),
+              role: "assistant",
+              content:
+                "Automatische Compaction: Älterer Verlauf wurde zusammengefasst, die letzten " +
+                compacted.keptMessages +
+                " Nachrichten bleiben erhalten.",
+              model: "PiCode",
+            },
+          ];
+          setConversation(baseConversation);
+          setStatus("Kontext automatisch komprimiert");
+        }
+      } catch (cause) {
+        const message = cause instanceof Error ? cause.message : String(cause);
+        setError("Automatische Compaction fehlgeschlagen: " + message);
+        setBusy(false);
+        return;
+      }
     }
 
     const userMessage: OllamaMessage = { role: "user", content: value };
@@ -632,23 +766,27 @@ function App() {
         },
       });
 
-      setConversation([...requestMessages, { role: "assistant", content: result.answer }]);
-      setChat((previous) =>
-        previous.map((line) =>
-          line.id === assistantId ? { ...line, metrics: result.metrics } : line,
-        ),
+      const completedConversation = [
+        ...requestMessages,
+        { role: "assistant" as const, content: result.answer },
+      ];
+      const completedChat = chat().map((line) =>
+        line.id === assistantId ? { ...line, metrics: result.metrics } : line,
       );
+      setConversation(completedConversation);
+      setChat(completedChat);
+      updateActiveSession(completedChat, completedConversation);
       setStatus(`Bereit · ${requestModel}`);
       if (!result.answer) {
         setError("Das Modell hat keinen Antworttext zurückgegeben.");
       }
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : String(cause);
-      setChat((previous) =>
-        previous.map((line) =>
-          line.id === assistantId ? { ...line, content: `Fehler: ${message}` } : line,
-        ),
+      const failedChat = chat().map((line) =>
+        line.id === assistantId ? { ...line, content: `Fehler: ${message}` } : line,
       );
+      setChat(failedChat);
+      updateActiveSession(failedChat, conversation());
       setStatus("Anfrage fehlgeschlagen");
       setError(message);
     } finally {
