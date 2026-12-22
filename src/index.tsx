@@ -226,16 +226,33 @@ function App() {
     setError("");
   }
 
-  function activateSession(id: string) {
+  async function activateSession(id: string) {
     updateActiveSession();
     const selected = sessions().find((session) => session.id === id);
     if (!selected) return;
+
+    const targetModel = selected.model || selectedModel();
+    if (activeModel && targetModel && activeModel !== targetModel) {
+      setBusy(true);
+      setStatus("Wechsle Modell für den ausgewählten Chat …");
+      try {
+        await unloadModel(OLLAMA_URL, activeModel);
+        activeModel = null;
+      } catch (cause) {
+        const message = cause instanceof Error ? cause.message : String(cause);
+        setError("Chatwechsel abgebrochen: " + message);
+        setBusy(false);
+        return;
+      }
+      setBusy(false);
+    }
+
     setActiveSessionId(selected.id);
     setChat(selected.chat ?? []);
     setConversation(
       selected.conversation?.length ? selected.conversation : [SYSTEM_MESSAGE],
     );
-    setSelectedModel(selected.model || selectedModel());
+    setSelectedModel(targetModel);
     setEditingPromptId(null);
     setChatPickerOpen(false);
     setError("");
@@ -562,6 +579,10 @@ function App() {
     }
 
     if (value === "/context") {
+      if (!selectedModel()) {
+        setError("Wähle zuerst ein Modell aus.");
+        return;
+      }
       setContextPickerOpen(true);
       setChatPickerOpen(false);
       setModelPickerOpen(false);
@@ -569,8 +590,10 @@ function App() {
     }
 
     if (value.startsWith("/context ")) {
-      const requested = Number.parseInt(value.slice("/context ".length).trim(), 10);
-      if (!Number.isInteger(requested) || requested < 1024 || requested > 32768) {
+      const requested = Number(value.slice("/context ".length).trim());
+      if (!selectedModel()) {
+        setError("Wähle zuerst ein Modell aus.");
+      } else if (!Number.isInteger(requested) || requested < 1024 || requested > 32768) {
         setError("Kontextgröße muss eine ganze Zahl zwischen 1024 und 32768 sein.");
       } else {
         setModelContextLength(requested);
@@ -638,15 +661,17 @@ function App() {
     }
 
     if (value === "/help") {
-      setChat((previous) => [
-        ...previous,
+      const helpChat = [
+        ...chat(),
         {
           id: crypto.randomUUID(),
-          role: "assistant",
+          role: "assistant" as const,
           content:
             "Befehle:\n/chats  Gespeicherte Chats öffnen\n/new [TITEL]  Neuen Chat erstellen\n/context [TOKENS]  Kontextgröße einstellen\n/compact  Älteren Verlauf komprimieren\n/models  Modelle anzeigen und auswählen\n/model NAME  Modell direkt auswählen\n/clear  Aktuellen Chat leeren\n/help  Hilfe anzeigen\n/exit  PiCode beenden",
         },
-      ]);
+      ];
+      setChat(helpChat);
+      updateActiveSession(helpChat, conversation());
       return;
     }
 
