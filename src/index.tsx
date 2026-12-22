@@ -88,7 +88,7 @@ function App() {
     return COMMANDS.filter((command) => command.name.startsWith(value));
   });
 
-  const commandMenuOpen = () => commandMatches().length > 0 && !modelPickerOpen() && !busy();
+  const commandMenuOpen = () => commandMatches().length > 0 && !busy();
 
   async function refreshModels() {
     try {
@@ -146,6 +146,13 @@ function App() {
   });
 
   useKeyboard((key) => {
+    if (key.name === "/" && modelPickerOpen()) {
+      setModelPickerOpen(false);
+      setDraft("/");
+      setCommandIndex(0);
+      return;
+    }
+
     if (key.name === "escape" && modelPickerOpen()) {
       setModelPickerOpen(false);
       return;
