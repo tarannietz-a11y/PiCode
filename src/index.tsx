@@ -35,6 +35,7 @@ interface ChatLine {
   role: "user" | "assistant";
   content: string;
   conversationStartIndex?: number;
+  model?: string;
   metrics?: ChatMetrics;
 }
 
@@ -360,7 +361,7 @@ function App() {
         content: value,
         conversationStartIndex: baseConversation.length,
       },
-      { id: assistantId, role: "assistant", content: "" },
+      { id: assistantId, role: "assistant", content: "", model: requestModel },
     ]);
 
     try {
@@ -519,6 +520,9 @@ function App() {
                     <box flexDirection="column" padding={1} gap={1}>
                       <text fg="#A3BE8C">Assistant</text>
                       <text fg="#ECEFF4" selectable>{line.content || (busy() ? "…" : "")}</text>
+                      <Show when={line.model}>
+                        <text fg="#AAB4C5">Modell: {line.model}</text>
+                      </Show>
                       <Show when={line.metrics}>
                         <text fg="#8FBCBB">
                           {"Load: " + (
