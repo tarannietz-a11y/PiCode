@@ -47,6 +47,7 @@ bun run typecheck
 - Type `/compact` to compact the older conversation manually; automatic compaction starts near 72% of the configured context estimate.
 - Type `/clear` to clear the current chat's conversation context.
 - Type `/help` to show available commands.
+- Press `Esc` twice quickly while the model is generating to interrupt it; the partial answer is kept.
 - Type `/exit` or press Ctrl+C to quit.
 
 The system prompt asks models to use Markdown when it improves readability, while keeping short conversational replies plain. Assistant responses are rendered as Markdown, including headings, bold and italic text, lists, links, block quotes, tables and fenced code blocks. Markdown is rendered while tokens arrive, so formatting appears during generation rather than only after the response is complete. Code fences are displayed as code blocks; syntax coloring is available for languages supported by the installed OpenTUI Tree-sitter grammars.
