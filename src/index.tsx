@@ -1,3 +1,4 @@
+import type { TextareaRenderable } from "@opentui/core";
 import {
   createClipboard,
   createHostClipboard,
@@ -36,7 +37,7 @@ const MIN_HEIGHT = 24;
 const SYSTEM_MESSAGE: OllamaMessage = {
   role: "system",
   content:
-    "Antworte standardmäßig auf Deutsch. Sei präzise, hilfreich und möglichst knapp. Nutze Markdown, wenn es die Lesbarkeit verbessert: **Fettdruck**, Überschriften, Listen, Tabellen und Codeblöcke passend zum Inhalt. Halte kurze Gesprächsantworten schlicht und erzwinge keine Formatierung bei einfachen Einzeilern.",
+    "Antworte standardmäßig auf Deutsch. Sei präzise, hilfreich und möglichst knapp. Nutze Markdown, wenn es die Lesbarkeit verbessert: **Fettdruck**, Überschriften, Listen und Tabellen. Halte kurze Gesprächsantworten schlicht und erzwinge keine Formatierung bei einfachen Einzeilern.",
 };
 
 interface ChatMetrics {
@@ -81,6 +82,7 @@ const COMMANDS: CommandOption[] = [
   { name: "/model", description: "Modell über seinen Namen auswählen" },
   { name: "/models", description: "Lokales Ollama-Modell auswählen" },
   { name: "/new", description: "Neuen Chat erstellen" },
+  { name: "/system", description: "System-Prompt dieses Chats bearbeiten" },
 ];
 
 function formatDuration(seconds: number): string {
@@ -122,6 +124,8 @@ function App() {
   const [contextByModel, setContextByModel] = createSignal<Record<string, number>>({});
   const [chatPickerOpen, setChatPickerOpen] = createSignal(false);
   const [contextPickerOpen, setContextPickerOpen] = createSignal(false);
+  const [systemEditorOpen, setSystemEditorOpen] = createSignal(false);
+  const [systemPromptDraft, setSystemPromptDraft] = createSignal("");
   const [dataReady, setDataReady] = createSignal(false);
   const [draft, setDraft] = createSignal("");
   const [editingPromptId, setEditingPromptId] = createSignal<string | null>(null);
@@ -138,6 +142,7 @@ function App() {
   let activeRequestController: AbortController | null = null;
   let lastInterruptEscapeAt = 0;
   let backgroundCompaction: BackgroundCompaction | null = null;
+  let systemPromptTextarea: TextareaRenderable | undefined;
 
   const isTooSmall = () =>
     terminal().width < MIN_WIDTH || terminal().height < MIN_HEIGHT;
@@ -403,6 +408,57 @@ function App() {
     }
   }
 
+  async function openSystemPromptEditor(resetToDefault = false) {
+    await waitForBackgroundCompaction();
+    const currentPrompt =
+      conversation().find((message) => message.role === "system")?.content ??
+      SYSTEM_MESSAGE.content;
+    setSystemPromptDraft(resetToDefault ? SYSTEM_MESSAGE.content : currentPrompt);
+    systemPromptTextarea = undefined;
+    setSystemEditorOpen(true);
+    setModelPickerOpen(false);
+    setChatPickerOpen(false);
+    setContextPickerOpen(false);
+    setEditingPromptId(null);
+    setDraft("");
+    setError("");
+    setStatus("System-Prompt bearbeiten");
+  }
+
+  function saveSystemPrompt() {
+    const content = systemPromptTextarea?.plainText ?? systemPromptDraft();
+    if (!content.trim()) {
+      setError("Der System-Prompt darf nicht leer sein.");
+      return;
+    }
+
+    const currentConversation = conversation();
+    const firstSystemIndex = currentConversation.findIndex(
+      (message) => message.role === "system",
+    );
+    const updatedConversation =
+      firstSystemIndex >= 0
+        ? currentConversation.map((message, index) =>
+            index === firstSystemIndex ? { role: "system" as const, content } : message,
+          )
+        : [{ role: "system" as const, content }, ...currentConversation];
+
+    setConversation(updatedConversation);
+    updateActiveSession(chat(), updatedConversation);
+    setSystemPromptDraft(content);
+    setSystemEditorOpen(false);
+    systemPromptTextarea = undefined;
+    setError("");
+    setStatus("System-Prompt für diesen Chat gespeichert");
+  }
+
+  function closeSystemPromptEditor() {
+    setSystemEditorOpen(false);
+    systemPromptTextarea = undefined;
+    setError("");
+    setStatus("Änderungen am System-Prompt verworfen");
+  }
+
   async function refreshModels() {
     try {
       const available = await listModels(OLLAMA_URL);
@@ -516,6 +572,15 @@ function App() {
   });
 
   useKeyboard((key) => {
+    if (systemEditorOpen()) {
+      if (key.name === "escape") {
+        closeSystemPromptEditor();
+      } else if (key.name === "s" && key.ctrl) {
+        saveSystemPrompt();
+      }
+      return;
+    }
+
     if (key.name === "escape" && busy() && activeRequestController) {
       const now = Date.now();
       if (now - lastInterruptEscapeAt <= 700) {
@@ -736,6 +801,11 @@ function App() {
       } else {
         setModelContextLength(requested);
       }
+      return;
+    }
+
+    if (value === "/system" || value === "/system reset") {
+      await openSystemPromptEditor(value === "/system reset");
       return;
     }
 
@@ -1054,8 +1124,11 @@ function App() {
           </box>
 
           <Show
-            when={!modelPickerOpen() && !chatPickerOpen() && !contextPickerOpen()}
+            when={systemEditorOpen()}
             fallback={
+              <Show
+                when={!modelPickerOpen() && !chatPickerOpen() && !contextPickerOpen()}
+                fallback={
               <Show
                 when={modelPickerOpen()}
                 fallback={
@@ -1305,6 +1378,45 @@ function App() {
                 }
               </For>
             </scrollbox>
+              </Show>
+            }
+          >
+            <box
+              border
+              borderStyle="rounded"
+              borderColor="#5E81AC"
+              padding={1}
+              flexGrow={1}
+              flexDirection="column"
+              gap={1}
+            >
+              <text fg="#88C0D0">System-Prompt bearbeiten · {currentSessionTitle()}</text>
+              <text fg="#AAB4C5">
+                Gilt nur für diesen Chat. Mehrzeilige Eingabe · Ctrl+S speichern · Esc verwerfen
+              </text>
+              <textarea
+                ref={(element) => {
+                  systemPromptTextarea = element;
+                }}
+                focused
+                initialValue={systemPromptDraft()}
+                width="100%"
+                height={Math.max(8, terminal().height - 16)}
+                placeholder="System-Prompt eingeben …"
+                backgroundColor="#202631"
+                focusedBackgroundColor="#202631"
+                textColor="#ECEFF4"
+                focusedTextColor="#ECEFF4"
+                cursorColor="#88C0D0"
+                onContentChange={() => {
+                  setSystemPromptDraft(systemPromptTextarea?.plainText ?? "");
+                }}
+                onSubmit={() => saveSystemPrompt()}
+              />
+              <text fg="#AAB4C5">
+                {systemPromptDraft().length.toLocaleString("de-DE")} Zeichen · Ctrl+S speichern · Esc abbrechen
+              </text>
+            </box>
           </Show>
 
           <Show when={commandMenuOpen()}>
@@ -1342,8 +1454,9 @@ function App() {
             <text fg="#BF616A">{error()}</text>
           </Show>
 
-          <box border borderStyle="rounded" borderColor="#5E81AC" padding={1}>
-            <input
+          <Show when={!systemEditorOpen()}>
+            <box border borderStyle="rounded" borderColor="#5E81AC" padding={1}>
+              <input
               focused={!modelPickerOpen() && !chatPickerOpen() && !contextPickerOpen()}
               value={draft()}
               placeholder={
@@ -1355,24 +1468,29 @@ function App() {
               }
               onInput={handleDraftInput}
               onSubmit={(value) => void handleSubmit(value)}
-              width="100%"
-            />
-          </box>
+                width="100%"
+              />
+            </box>
+          </Show>
 
-          <Show when={editingPromptId()}>
+          <Show when={!systemEditorOpen() && editingPromptId()}>
             <text fg="#EBCB8B">Prompt bearbeiten · ↑/↓ ältere oder neuere Prompts · Enter ersetzt den Verlauf ab hier · Esc abbrechen</text>
           </Show>
 
           <box flexDirection="row" justifyContent="space-between">
-            <text fg={busy() ? "#EBCB8B" : "#A3BE8C"}>
-              {busy()
-                ? activeRequestController
-                  ? "● Modell arbeitet · Esc Esc unterbricht"
-                  : "● Modell arbeitet"
-                : `● ${status()}`}
+            <text fg={systemEditorOpen() ? "#EBCB8B" : busy() ? "#EBCB8B" : "#A3BE8C"}>
+              {systemEditorOpen()
+                ? "● System-Prompt bearbeiten"
+                : busy()
+                  ? activeRequestController
+                    ? "● Modell arbeitet · Esc Esc unterbricht"
+                    : "● Modell arbeitet"
+                  : `● ${status()}`}
             </text>
             <text fg="#AAB4C5">
-              /chats · /new · /context · /compact · {terminal().width}×{terminal().height}
+              {systemEditorOpen()
+                ? "Ctrl+S speichern · Esc verwerfen"
+                : `/chats · /new · /system · /context · /compact · ${terminal().width}×${terminal().height}`}
             </text>
           </box>
         </box>
