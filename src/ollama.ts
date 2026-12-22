@@ -283,3 +283,146 @@ export async function streamChat(options: StreamChatOptions): Promise<StreamChat
     },
   };
 }
+
+
+export interface CompactionResult {
+  compacted: boolean;
+  messages: OllamaMessage[];
+  summary: string | null;
+  removedMessages: number;
+  keptMessages: number;
+}
+
+/** Approximate estimate used only for compaction thresholds; Ollama does not expose a tokenizer API. */
+export function estimateTokenCount(messages: OllamaMessage[]): number {
+  return Math.ceil(messages.reduce((total, message) => total + message.content.length, 0) / 4);
+}
+
+export function shouldCompactConversation(
+  messages: OllamaMessage[],
+  contextLength: number,
+): boolean {
+  return estimateTokenCount(messages) >= Math.floor(contextLength * 0.72);
+}
+
+/**
+ * Summarizes the older part of a conversation and keeps a recent tail verbatim.
+ * The retained tail scales with the configured context window, unlike OpenCode's
+ * 15k-token default, which is too large for PiCode's typical local models.
+ */
+export async function compactConversation(options: {
+  baseUrl: string;
+  model: string;
+  messages: OllamaMessage[];
+  contextLength: number;
+  force?: boolean;
+}): Promise<CompactionResult> {
+  const messages = options.messages;
+  const systemMessages = messages.filter((message) => message.role === "system");
+  const dialogue = messages.filter((message) => message.role !== "system");
+  const estimate = estimateTokenCount(messages);
+
+  if (!options.force && estimate < Math.floor(options.contextLength * 0.72)) {
+    return {
+      compacted: false,
+      messages,
+      summary: null,
+      removedMessages: 0,
+      keptMessages: dialogue.length,
+    };
+  }
+
+  if (dialogue.length < 3) {
+    return {
+      compacted: false,
+      messages,
+      summary: null,
+      removedMessages: 0,
+      keptMessages: dialogue.length,
+    };
+  }
+
+  const keepTokens = Math.max(256, Math.min(2048, Math.floor(options.contextLength * 0.25)));
+  let splitIndex = dialogue.length;
+  let keptTokens = 0;
+  for (let index = dialogue.length - 1; index >= 0; index -= 1) {
+    const message = dialogue[index]!;
+    keptTokens += estimateTokenCount([message]);
+    splitIndex = index;
+    if (keptTokens >= keepTokens && message.role === "user") break;
+  }
+
+  if (splitIndex <= 0) {
+    return {
+      compacted: false,
+      messages,
+      summary: null,
+      removedMessages: 0,
+      keptMessages: dialogue.length,
+    };
+  }
+
+  const olderMessages = dialogue.slice(0, splitIndex);
+  const recentMessages = dialogue.slice(splitIndex);
+  const summaryPrompt: OllamaMessage = {
+    role: "system",
+    content:
+      "Du bist der Gesprächsverlauf-Komprimierer von PiCode. Erstelle eine präzise, eigenständig verständliche Zusammenfassung der älteren Unterhaltung auf Deutsch. Bewahre Ziele, Anforderungen, wichtige Fakten, technische Details, Entscheidungen, Präferenzen, offene Probleme und nächste Schritte. Erhalte exakte Modellnamen, Dateipfade, Befehle und Zahlen, wenn sie wichtig sind. Unterscheide erledigte von offenen Aufgaben. Erfinde nichts. Nutze eine klare Markdown-Struktur mit den Abschnitten Ziel, Wichtiger Kontext, Entscheidungen und Stand / nächste Schritte. Gib ausschließlich die Zusammenfassung aus.",
+  };
+
+  const response = await fetch(options.baseUrl + "/api/chat", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "application/json",
+    },
+    body: JSON.stringify({
+      model: options.model,
+      messages: [
+        summaryPrompt,
+        ...systemMessages,
+        ...olderMessages,
+      ],
+      stream: false,
+      think: false,
+      keep_alive: "2m",
+      options: {
+        num_ctx: options.contextLength,
+        num_predict: Math.max(256, Math.min(1024, Math.floor(options.contextLength * 0.15))),
+      },
+    }),
+  });
+
+  if (!response.ok) {
+    const details = await response.text().catch(() => "");
+    throw new Error(
+      "Compaction fehlgeschlagen: Ollama HTTP " +
+        response.status +
+        (details ? ": " + details : ""),
+    );
+  }
+
+  const result = (await response.json()) as NonStreamingChatResponse;
+  if (result.error) throw new Error(result.error);
+  const summary = result.message?.content?.trim();
+  if (!summary) throw new Error("Das Modell hat keine Compaction-Zusammenfassung geliefert.");
+
+  const originalSystem = systemMessages[0];
+  const checkpoint: OllamaMessage = {
+    role: "system",
+    content:
+      "ZUSAMMENFASSUNG DES ÄLTEREN GESPRÄCHS (durch Compaction erstellt):\n\n" + summary,
+  };
+
+  return {
+    compacted: true,
+    messages: [
+      ...(originalSystem ? [originalSystem] : []),
+      checkpoint,
+      ...recentMessages,
+    ],
+    summary,
+    removedMessages: olderMessages.length,
+    keptMessages: recentMessages.length,
+  };
+}
