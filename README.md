@@ -42,7 +42,10 @@ bun run typecheck
 - Type `/models` to open the interactive local model picker.
 - Use Up/Down and Enter to select a model; Escape closes the picker.
 - Type `/model MODEL_NAME` to select a model by its exact Ollama name.
-- Type `/clear` to clear the current conversation context.
+- Type `/new [TITLE]` to create a chat and `/chats` to switch between saved chats.
+- Type `/context` to pick a context size or `/context NUMBER` to set a custom value for the selected model.
+- Type `/compact` to compact the older conversation manually; automatic compaction starts near 72% of the configured context estimate.
+- Type `/clear` to clear the current chat's conversation context.
 - Type `/help` to show available commands.
 - Type `/exit` or press Ctrl+C to quit.
 
@@ -80,7 +83,7 @@ The default context length is 8192 tokens. Use `/context` to choose 2048, 4096, 
 
 Use `/new [TITLE]` to create another chat and `/chats` to switch between saved chats. `/compact` manually summarizes the older conversation. PiCode also starts automatic compaction when its rough character-based token estimate reaches 72% of the configured context window. Compaction replaces older turns in the model context with a structured summary and retains a recent tail verbatim; the original visible chat remains available. Prompts before the compaction boundary are kept visible but cannot be edited against the compacted context.
 
-The default context length is 8192 tokens. Before each chat request, PiCode checks the selected model's thinking metadata via Ollama's `/api/show`. Thinking is enabled at the model's default level (or the lowest available level when no default is advertised) only when supported. Thinking chunks are rendered separately from the final assistant answer. If the endpoint is unavailable or the model does not advertise thinking support, PiCode uses the model default and reports the detected status. When you switch models, PiCode first asks Ollama to unload the previously used model and only then allows the next model to load.
+Before each chat request, PiCode checks the selected model's thinking metadata via Ollama's `/api/show`. Thinking is enabled at the model's default level (or the lowest available level when no default is advertised) only when supported. Thinking appears as a yellow, clickable `Thinking ...` row; expanding it reveals the model-provided thinking text in grey, separately from the final answer. When you switch models, PiCode first asks Ollama to unload the previously used model and only then allows the next model to load.
 
 ## Current scope (0.1.x)
 
@@ -89,13 +92,15 @@ The default context length is 8192 tokens. Before each chat request, PiCode chec
 - Local model discovery through Ollama
 - Interactive `/models` picker and inline slash-command suggestions
 - Streaming chat through Ollama's native `/api/chat` endpoint
-- Conversation context maintained during the current session
+- Persistent local chat sessions with per-model context settings
+- Automatic and manual conversation compaction with a retained recent message tail
 - Editable prompt history with turn replacement and regeneration
-- Automatic copy-on-selection using OSC 52, with a transient toast
+- Expandable model-provided Thinking output, separate from the final answer
+- Automatic copy-on-selection using the native clipboard with a transient toast
 - Per-response tokens/second, duration and completion-token metrics
-- `/model`, `/clear`, `/help` and `/exit` commands
+- `/new`, `/chats`, `/context`, `/compact`, `/model`, `/clear`, `/help` and `/exit` commands
 
-Agent tools, persistent sessions, project context and editing capabilities are intentionally not part of this first version.
+Agent tools and project editing capabilities are the next planned development stage.
 
 ## License
 
