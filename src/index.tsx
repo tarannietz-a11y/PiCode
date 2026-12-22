@@ -13,10 +13,24 @@ import {
   useTerminalDimensions,
 } from "@opentui/solid";
 import { createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
-import { listModels, streamChat, unloadModel, type OllamaMessage } from "./ollama";
+import {
+  compactConversation,
+  listModels,
+  shouldCompactConversation,
+  streamChat,
+  unloadModel,
+  type OllamaMessage,
+} from "./ollama";
+import {
+  loadAppData,
+  saveAppData,
+  type AppData,
+  type ChatSession,
+} from "./storage";
 
 const OLLAMA_URL = (process.env.PICODE_OLLAMA_URL ?? "http://127.0.0.1:11434").replace(/\/+$/, "");
 const CONTEXT_LENGTH = Number.parseInt(process.env.PICODE_CONTEXT ?? "8192", 10);
+const CONTEXT_PRESETS = [2048, 4096, 8192, 16384, 32768];
 const MIN_WIDTH = 80;
 const MIN_HEIGHT = 24;
 const SYSTEM_MESSAGE: OllamaMessage = {
@@ -50,11 +64,15 @@ interface CommandOption {
 }
 
 const COMMANDS: CommandOption[] = [
-  { name: "/clear", description: "Gespräch und Kontext zurücksetzen" },
+  { name: "/chats", description: "Gespeicherte Chats öffnen" },
+  { name: "/clear", description: "Aktuellen Chat leeren" },
+  { name: "/compact", description: "Älteren Gesprächsverlauf zusammenfassen" },
+  { name: "/context", description: "Kontextgröße für das Modell einstellen" },
   { name: "/exit", description: "PiCode beenden" },
   { name: "/help", description: "Verfügbare Befehle anzeigen" },
   { name: "/model", description: "Modell über seinen Namen auswählen" },
   { name: "/models", description: "Lokales Ollama-Modell auswählen" },
+  { name: "/new", description: "Neuen Chat erstellen" },
 ];
 
 function formatDuration(seconds: number): string {
@@ -91,6 +109,12 @@ function App() {
   const [selectedModel, setSelectedModel] = createSignal("");
   const [chat, setChat] = createSignal<ChatLine[]>([]);
   const [conversation, setConversation] = createSignal<OllamaMessage[]>([SYSTEM_MESSAGE]);
+  const [sessions, setSessions] = createSignal<ChatSession[]>([]);
+  const [activeSessionId, setActiveSessionId] = createSignal<string | null>(null);
+  const [contextByModel, setContextByModel] = createSignal<Record<string, number>>({});
+  const [chatPickerOpen, setChatPickerOpen] = createSignal(false);
+  const [contextPickerOpen, setContextPickerOpen] = createSignal(false);
+  const [dataReady, setDataReady] = createSignal(false);
   const [draft, setDraft] = createSignal("");
   const [editingPromptId, setEditingPromptId] = createSignal<string | null>(null);
   const [status, setStatus] = createSignal("Verbinde mit Ollama …");
@@ -126,6 +150,130 @@ function App() {
   });
 
   const commandMenuOpen = () => commandMatches().length > 0 && !busy();
+  const currentContextLength = () =>
+    selectedModel() ? contextByModel()[selectedModel()] ?? CONTEXT_LENGTH : CONTEXT_LENGTH;
+  const currentSessionTitle = () =>
+    sessions().find((session) => session.id === activeSessionId())?.title ?? "Neuer Chat";
+
+  function persistSnapshot(
+    nextSessions: ChatSession[] = sessions(),
+    activeId: string | null = activeSessionId(),
+    nextContextByModel: Record<string, number> = contextByModel(),
+  ) {
+    if (!dataReady()) return;
+    const snapshot: AppData = {
+      version: 1,
+      sessions: nextSessions,
+      activeSessionId: activeId,
+      contextByModel: nextContextByModel,
+    };
+    void saveAppData(snapshot).catch((cause) => {
+      const message = cause instanceof Error ? cause.message : String(cause);
+      setError("Speichern fehlgeschlagen: " + message);
+    });
+  }
+
+  function updateActiveSession(
+    nextChat: ChatLine[] = chat(),
+    nextConversation: OllamaMessage[] = conversation(),
+  ) {
+    const id = activeSessionId();
+    if (!id) return;
+    const existing = sessions().find((session) => session.id === id);
+    if (!existing) return;
+    const firstPrompt = nextChat.find((line) => line.role === "user")?.content;
+    const title =
+      existing.title === "Neuer Chat" && firstPrompt
+        ? firstPrompt.replace(/\\s+/g, " ").slice(0, 48)
+        : existing.title;
+    const updated: ChatSession = {
+      ...existing,
+      title: title || existing.title,
+      model: selectedModel() || existing.model,
+      contextLength: currentContextLength(),
+      updatedAt: Date.now(),
+      chat: nextChat,
+      conversation: nextConversation,
+    };
+    const nextSessions = sessions().map((session) => (session.id === id ? updated : session));
+    setSessions(nextSessions);
+    persistSnapshot(nextSessions);
+  }
+
+  function createSession(title = "Neuer Chat") {
+    const now = Date.now();
+    const model = selectedModel();
+    const session: ChatSession = {
+      id: crypto.randomUUID(),
+      title: title.trim().slice(0, 48) || "Neuer Chat",
+      model,
+      contextLength: model ? contextByModel()[model] ?? CONTEXT_LENGTH : CONTEXT_LENGTH,
+      createdAt: now,
+      updatedAt: now,
+      chat: [],
+      conversation: [SYSTEM_MESSAGE],
+    };
+    const nextSessions = [session, ...sessions()];
+    setSessions(nextSessions);
+    setActiveSessionId(session.id);
+    setChat([]);
+    setConversation([SYSTEM_MESSAGE]);
+    setEditingPromptId(null);
+    setChatPickerOpen(false);
+    setContextPickerOpen(false);
+    persistSnapshot(nextSessions, session.id);
+    setStatus("Neuer Chat erstellt");
+    setError("");
+  }
+
+  function activateSession(id: string) {
+    updateActiveSession();
+    const selected = sessions().find((session) => session.id === id);
+    if (!selected) return;
+    setActiveSessionId(selected.id);
+    setChat(selected.chat ?? []);
+    setConversation(
+      selected.conversation?.length ? selected.conversation : [SYSTEM_MESSAGE],
+    );
+    setSelectedModel(selected.model || selectedModel());
+    setEditingPromptId(null);
+    setChatPickerOpen(false);
+    setError("");
+    setStatus("Chat geöffnet: " + selected.title);
+    persistSnapshot(sessions(), selected.id);
+  }
+
+  function setModelContextLength(value: number) {
+    const model = selectedModel();
+    if (!model) {
+      setError("Wähle zuerst ein Modell aus.");
+      return;
+    }
+    const nextContextByModel = { ...contextByModel(), [model]: value };
+    setContextByModel(nextContextByModel);
+    const id = activeSessionId();
+    const nextSessions = sessions().map((session) =>
+      session.id === id ? { ...session, contextLength: value, updatedAt: Date.now() } : session,
+    );
+    setSessions(nextSessions);
+    setContextPickerOpen(false);
+    setStatus("Kontextgröße für " + model + " auf " + value.toLocaleString("de-DE") + " Tokens gesetzt");
+    setError("");
+    persistSnapshot(nextSessions, id, nextContextByModel);
+  }
+
+  function remapChatAfterCompaction(lines: ChatLine[], retainedStartIndex: number): ChatLine[] {
+    return lines.map((line) => {
+      if (line.role !== "user" || line.conversationStartIndex === undefined) return line;
+      if (line.conversationStartIndex < retainedStartIndex) {
+        return { ...line, conversationStartIndex: undefined };
+      }
+      return {
+        ...line,
+        conversationStartIndex: 2 + line.conversationStartIndex - retainedStartIndex,
+      };
+    });
+  }
 
   async function refreshModels() {
     try {
@@ -148,7 +296,53 @@ function App() {
   }
 
   onMount(() => {
-    void refreshModels();
+    void (async () => {
+      try {
+        const stored = await loadAppData();
+        setSessions(stored.sessions);
+        setContextByModel(stored.contextByModel);
+        const savedSession =
+          stored.sessions.find((session) => session.id === stored.activeSessionId) ??
+          stored.sessions[0];
+        if (savedSession) {
+          setActiveSessionId(savedSession.id);
+          setChat(savedSession.chat ?? []);
+          setConversation(
+            savedSession.conversation?.length ? savedSession.conversation : [SYSTEM_MESSAGE],
+          );
+          setSelectedModel(savedSession.model || "");
+        } else {
+          const now = Date.now();
+          const session: ChatSession = {
+            id: crypto.randomUUID(),
+            title: "Neuer Chat",
+            model: "",
+            contextLength: CONTEXT_LENGTH,
+            createdAt: now,
+            updatedAt: now,
+            chat: [],
+            conversation: [SYSTEM_MESSAGE],
+          };
+          setSessions([session]);
+          setActiveSessionId(session.id);
+          setChat([]);
+          setConversation([SYSTEM_MESSAGE]);
+        }
+        setDataReady(true);
+        await refreshModels();
+        updateActiveSession();
+        persistSnapshot(
+          sessions(),
+          activeSessionId(),
+          contextByModel(),
+        );
+      } catch (cause) {
+        const message = cause instanceof Error ? cause.message : String(cause);
+        setError("PiCode-Daten konnten nicht geladen werden: " + message);
+        setDataReady(true);
+        await refreshModels();
+      }
+    })();
   });
 
   onCleanup(() => {
