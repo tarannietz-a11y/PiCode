@@ -19,6 +19,20 @@ interface ChatChunk {
   };
   done?: boolean;
   error?: string;
+  eval_count?: number;
+  eval_duration?: number;
+  total_duration?: number;
+}
+
+export interface ChatMetrics {
+  tokensPerSecond: number | null;
+  durationSeconds: number;
+  completionTokens: number | null;
+}
+
+export interface StreamChatResult {
+  answer: string;
+  metrics: ChatMetrics;
 }
 
 export async function listModels(baseUrl: string): Promise<string[]> {
@@ -44,7 +58,9 @@ export interface StreamChatOptions {
   signal?: AbortSignal;
 }
 
-export async function streamChat(options: StreamChatOptions): Promise<string> {
+export async function streamChat(options: StreamChatOptions): Promise<StreamChatResult> {
+  const startedAt = performance.now();
+
   const response = await fetch(`${options.baseUrl}/api/chat`, {
     method: "POST",
     headers: {
@@ -79,6 +95,9 @@ export async function streamChat(options: StreamChatOptions): Promise<string> {
   const decoder = new TextDecoder();
   let buffer = "";
   let answer = "";
+  let completionTokens: number | null = null;
+  let evalDuration: number | null = null;
+  let totalDuration: number | null = null;
 
   const consumeLine = (line: string) => {
     const trimmed = line.trim();
@@ -93,6 +112,12 @@ export async function streamChat(options: StreamChatOptions): Promise<string> {
 
     if (chunk.error) {
       throw new Error(chunk.error);
+    }
+
+    if (chunk.done) {
+      completionTokens = typeof chunk.eval_count === "number" ? chunk.eval_count : null;
+      evalDuration = typeof chunk.eval_duration === "number" ? chunk.eval_duration : null;
+      totalDuration = typeof chunk.total_duration === "number" ? chunk.total_duration : null;
     }
 
     const token = chunk.message?.content ?? "";
@@ -124,5 +149,20 @@ export async function streamChat(options: StreamChatOptions): Promise<string> {
     reader.releaseLock();
   }
 
-  return answer;
+  const elapsedSeconds = Math.max(0.001, (performance.now() - startedAt) / 1000);
+  const durationSeconds =
+    totalDuration !== null && totalDuration > 0 ? totalDuration / 1_000_000_000 : elapsedSeconds;
+  const tokensPerSecond =
+    completionTokens !== null && evalDuration !== null && evalDuration > 0
+      ? completionTokens / (evalDuration / 1_000_000_000)
+      : null;
+
+  return {
+    answer,
+    metrics: {
+      tokensPerSecond,
+      durationSeconds,
+      completionTokens,
+    },
+  };
 }
