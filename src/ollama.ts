@@ -20,13 +20,16 @@ interface ChatChunk {
   done?: boolean;
   error?: string;
   eval_count?: number;
+  load_duration?: number;
   eval_duration?: number;
   total_duration?: number;
 }
 
 export interface ChatMetrics {
+  loadDurationSeconds: number | null;
+  generationDurationSeconds: number | null;
   tokensPerSecond: number | null;
-  durationSeconds: number;
+  totalDurationSeconds: number;
   completionTokens: number | null;
 }
 
@@ -127,6 +130,7 @@ export async function streamChat(options: StreamChatOptions): Promise<StreamChat
   let buffer = "";
   let answer = "";
   let completionTokens: number | null = null;
+  let loadDuration: number | null = null;
   let evalDuration: number | null = null;
   let totalDuration: number | null = null;
 
@@ -147,6 +151,7 @@ export async function streamChat(options: StreamChatOptions): Promise<StreamChat
 
     if (chunk.done) {
       completionTokens = typeof chunk.eval_count === "number" ? chunk.eval_count : null;
+      loadDuration = typeof chunk.load_duration === "number" ? chunk.load_duration : null;
       evalDuration = typeof chunk.eval_duration === "number" ? chunk.eval_duration : null;
       totalDuration = typeof chunk.total_duration === "number" ? chunk.total_duration : null;
     }
@@ -181,8 +186,12 @@ export async function streamChat(options: StreamChatOptions): Promise<StreamChat
   }
 
   const elapsedSeconds = Math.max(0.001, (performance.now() - startedAt) / 1000);
-  const durationSeconds =
+  const totalDurationSeconds =
     totalDuration !== null && totalDuration > 0 ? totalDuration / 1_000_000_000 : elapsedSeconds;
+  const loadDurationSeconds =
+    loadDuration !== null && loadDuration >= 0 ? loadDuration / 1_000_000_000 : null;
+  const generationDurationSeconds =
+    evalDuration !== null && evalDuration >= 0 ? evalDuration / 1_000_000_000 : null;
   const tokensPerSecond =
     completionTokens !== null && evalDuration !== null && evalDuration > 0
       ? completionTokens / (evalDuration / 1_000_000_000)
@@ -191,8 +200,10 @@ export async function streamChat(options: StreamChatOptions): Promise<StreamChat
   return {
     answer,
     metrics: {
+      loadDurationSeconds,
+      generationDurationSeconds,
       tokensPerSecond,
-      durationSeconds,
+      totalDurationSeconds,
       completionTokens,
     },
   };
