@@ -37,8 +37,8 @@ bun run typecheck
 - Type a message and press Enter to chat.
 - Your prompts appear in separate bordered boxes in the conversation.
 - Press Up in an empty composer to edit the latest prompt; use Up/Down to move through prompt history, Enter to replace that turn and regenerate, or Escape to cancel.
-- Type `/` to open command suggestions above the composer.
-- Use Up/Down to navigate command suggestions, Tab to complete, and Enter to run.
+- Type `/` to open an alphabetically sorted command list; four suggestions are visible at a time.
+- Use Up/Down to scroll through suggestions, Tab to complete the selected command, and Enter to select it (press Enter again to run a command selected from a bare `/`).
 - Type `/models` to open the interactive local model picker.
 - Use Up/Down and Enter to select a model; Escape closes the picker.
 - Type `/model MODEL_NAME` to select a model by its exact Ollama name.
