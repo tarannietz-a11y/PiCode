@@ -317,7 +317,18 @@ function App() {
       try {
         const stored = await loadAppData();
         setSessions(stored.sessions);
-        setContextByModel(stored.contextByModel);
+        const restoredContextByModel = { ...stored.contextByModel };
+        for (const session of stored.sessions) {
+          if (
+            session.model &&
+            Number.isInteger(session.contextLength) &&
+            session.contextLength > 0 &&
+            restoredContextByModel[session.model] === undefined
+          ) {
+            restoredContextByModel[session.model] = session.contextLength;
+          }
+        }
+        setContextByModel(restoredContextByModel);
         const savedSession =
           stored.sessions.find((session) => session.id === stored.activeSessionId) ??
           stored.sessions[0];
@@ -334,7 +345,7 @@ function App() {
             id: crypto.randomUUID(),
             title: "Neuer Chat",
             model: "",
-            contextLength: currentContextLength(),
+            contextLength: CONTEXT_LENGTH,
             createdAt: now,
             updatedAt: now,
             chat: [],
@@ -409,13 +420,6 @@ function App() {
       return;
     }
 
-    if (key.name === "/" && modelPickerOpen()) {
-      setModelPickerOpen(false);
-      setDraft("/");
-      setCommandIndex(0);
-      return;
-    }
-
     if (key.name === "escape" && modelPickerOpen()) {
       setModelPickerOpen(false);
       return;
@@ -452,6 +456,8 @@ function App() {
     if (
       key.name === "up" &&
       !modelPickerOpen() &&
+      !chatPickerOpen() &&
+      !contextPickerOpen() &&
       !busy() &&
       (!draft().trim() || editingPromptId())
     ) {
@@ -765,7 +771,7 @@ function App() {
         baseUrl: OLLAMA_URL,
         model: requestModel,
         messages: requestMessages,
-        contextLength: CONTEXT_LENGTH,
+        contextLength: currentContextLength(),
         onToken: (token) => {
           setChat((previous) =>
             previous.map((line) =>
