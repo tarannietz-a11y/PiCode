@@ -830,46 +830,132 @@ function App() {
             justifyContent="space-between"
           >
             <text fg="#88C0D0">PiCode</text>
-            <text fg="#A3BE8C">{selectedModel() || "Kein Modell"} · LOCAL</text>
+            <text fg="#A3BE8C">
+              {currentSessionTitle()} · {selectedModel() || "Kein Modell"} · {currentContextLength().toLocaleString("de-DE")} ctx
+            </text>
           </box>
 
           <Show
-            when={!modelPickerOpen()}
+            when={!modelPickerOpen() && !chatPickerOpen() && !contextPickerOpen()}
             fallback={
-              <box
-                border
-                borderStyle="rounded"
-                borderColor="#5E81AC"
-                padding={1}
-                flexGrow={1}
-                flexDirection="column"
-                gap={1}
+              <Show
+                when={modelPickerOpen()}
+                fallback={
+                  <Show
+                    when={chatPickerOpen()}
+                    fallback={
+                      <box
+                        border
+                        borderStyle="rounded"
+                        borderColor="#5E81AC"
+                        padding={1}
+                        flexGrow={1}
+                        flexDirection="column"
+                        gap={1}
+                      >
+                        <text fg="#88C0D0">Kontextgröße · {selectedModel() || "Kein Modell"}</text>
+                        <select
+                          focused
+                          width="100%"
+                          height={Math.max(4, Math.min(8, terminal().height - 13))}
+                          options={[...new Set([...CONTEXT_PRESETS, currentContextLength()])]
+                            .sort((a, b) => a - b)
+                            .map((value) => ({
+                              name: value.toLocaleString("de-DE") + " Tokens",
+                              description:
+                                value === currentContextLength()
+                                  ? "Aktuell eingestellt"
+                                  : "Wird für dieses Modell gespeichert",
+                              value: String(value),
+                            }))}
+                          onSelect={(_index, option) => {
+                            const value = Number(option?.value);
+                            if (Number.isInteger(value)) setModelContextLength(value);
+                          }}
+                          showDescription={true}
+                          wrapSelection
+                        />
+                        <text fg="#AAB4C5">
+                          Aktuell: {currentContextLength().toLocaleString("de-DE")} Tokens · Esc schließen
+                        </text>
+                      </box>
+                    }
+                  >
+                    <box
+                      border
+                      borderStyle="rounded"
+                      borderColor="#5E81AC"
+                      padding={1}
+                      flexGrow={1}
+                      flexDirection="column"
+                      gap={1}
+                    >
+                      <text fg="#88C0D0">Gespeicherte Chats öffnen</text>
+                      <Show when={sessions().length > 0} fallback={<text fg="#AAB4C5">Noch keine gespeicherten Chats.</text>}>
+                        <select
+                          focused
+                          width="100%"
+                          height={Math.max(4, Math.min(12, terminal().height - 13))}
+                          options={sessions()
+                            .slice()
+                            .sort((a, b) => b.updatedAt - a.updatedAt)
+                            .map((session) => ({
+                              name: session.title,
+                              description:
+                                (session.model || "Kein Modell") +
+                                " · " +
+                                new Date(session.updatedAt).toLocaleString("de-DE"),
+                              value: session.id,
+                            }))}
+                          onSelect={(_index, option) => {
+                            if (typeof option?.value === "string") {
+                              activateSession(option.value);
+                            }
+                          }}
+                          showDescription={true}
+                          wrapSelection
+                        />
+                      </Show>
+                      <text fg="#AAB4C5">↑/↓ auswählen · Enter öffnen · Esc schließen · /new erstellt einen Chat</text>
+                    </box>
+                  </Show>
+                }
               >
-                <text fg="#88C0D0">Lokale Ollama-Modelle auswählen</text>
-                <Show
-                  when={models().length > 0}
-                  fallback={<text fg="#EBCB8B">Keine Modelle gefunden. Prüfe, ob Ollama läuft.</text>}
+                <box
+                  border
+                  borderStyle="rounded"
+                  borderColor="#5E81AC"
+                  padding={1}
+                  flexGrow={1}
+                  flexDirection="column"
+                  gap={1}
                 >
-                  <select
-                    focused
-                    width="100%"
-                    height={Math.max(4, Math.min(12, terminal().height - 13))}
-                    options={models().map((name) => ({
-                      name,
-                      description: name === selectedModel() ? "Aktuell ausgewählt" : "Lokales Ollama-Modell",
-                      value: name,
-                    }))}
-                    onSelect={(_index, option) => {
-                      if (typeof option?.value === "string") {
-                        void selectModel(option.value);
-                      }
-                    }}
-                    showDescription={false}
-                    wrapSelection
-                  />
-                </Show>
-                <text fg="#AAB4C5">↑/↓ auswählen · Enter bestätigen · Esc schließen</text>
-              </box>
+                  <text fg="#88C0D0">Lokale Ollama-Modelle auswählen</text>
+                  <Show
+                    when={models().length > 0}
+                    fallback={<text fg="#EBCB8B">Keine Modelle gefunden. Prüfe, ob Ollama läuft.</text>}
+                  >
+                    <select
+                      focused
+                      width="100%"
+                      height={Math.max(4, Math.min(12, terminal().height - 13))}
+                      options={models().map((name) => ({
+                        name,
+                        description: name === selectedModel() ? "Aktuell ausgewählt" : "Lokales Ollama-Modell",
+                        value: name,
+                      }))}
+                      onSelect={(_index, option) => {
+                        if (typeof option?.value === "string") {
+                          void selectModel(option.value);
+                        }
+                      }}
+                      showDescription={false}
+                      wrapSelection
+                    />
+                  </Show>
+                  <text fg="#AAB4C5">↑/↓ auswählen · Enter bestätigen · Esc schließen</text>
+                </box>
+              </Show>
             }
           >
             <scrollbox
@@ -903,7 +989,11 @@ function App() {
                       <box flexDirection="row" justifyContent="space-between">
                         <text fg="#88C0D0">Du</text>
                         <text fg={editingPromptId() === line.id ? "#EBCB8B" : "#AAB4C5"}>
-                          {editingPromptId() === line.id ? "Wird bearbeitet" : "Prompt · ↑ bearbeiten"}
+                          {editingPromptId() === line.id
+                            ? "Wird bearbeitet"
+                            : line.conversationStartIndex === undefined
+                              ? "Prompt · vor Compaction"
+                              : "Prompt · ↑ bearbeiten"}
                         </text>
                       </box>
                       <text fg="#ECEFF4" selectable>{line.content}</text>
@@ -1033,7 +1123,7 @@ function App() {
 
           <box border borderStyle="rounded" borderColor="#5E81AC" padding={1}>
             <input
-              focused={!modelPickerOpen()}
+              focused={!modelPickerOpen() && !chatPickerOpen() && !contextPickerOpen()}
               value={draft()}
               placeholder={
                 editingPromptId()
@@ -1057,7 +1147,7 @@ function App() {
               {busy() ? "● Modell arbeitet" : `● ${status()}`}
             </text>
             <text fg="#AAB4C5">
-              /models · /clear · /help · {terminal().width}×{terminal().height}
+              /chats · /new · /context · /compact · {terminal().width}×{terminal().height}
             </text>
           </box>
         </box>
