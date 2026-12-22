@@ -48,11 +48,11 @@ interface CommandOption {
 }
 
 const COMMANDS: CommandOption[] = [
-  { name: "/models", description: "Lokales Ollama-Modell auswählen" },
-  { name: "/model", description: "Modell über seinen Namen auswählen" },
   { name: "/clear", description: "Gespräch und Kontext zurücksetzen" },
-  { name: "/help", description: "Verfügbare Befehle anzeigen" },
   { name: "/exit", description: "PiCode beenden" },
+  { name: "/help", description: "Verfügbare Befehle anzeigen" },
+  { name: "/model", description: "Modell über seinen Namen auswählen" },
+  { name: "/models", description: "Lokales Ollama-Modell auswählen" },
 ];
 
 function formatDuration(seconds: number): string {
@@ -108,6 +108,15 @@ function App() {
     const value = draft().trim().toLowerCase();
     if (!value.startsWith("/") || value.includes(" ")) return [];
     return COMMANDS.filter((command) => command.name.startsWith(value));
+  });
+
+  const visibleCommandMatches = createMemo(() => {
+    const matches = commandMatches();
+    const visibleCount = 4;
+    const start = Math.max(0, Math.min(commandIndex(), matches.length - visibleCount));
+    return matches
+      .slice(start, start + visibleCount)
+      .map((command, offset) => ({ command, index: start + offset }));
   });
 
   const commandMenuOpen = () => commandMatches().length > 0 && !busy();
@@ -279,6 +288,14 @@ function App() {
   async function handleSubmit(rawValue: string) {
     let value = rawValue.trim();
     if (!value || busy()) return;
+
+    if (value === "/") {
+      const selectedCommand = commandMatches()[commandIndex()];
+      if (selectedCommand) {
+        setDraft(selectedCommand.name === "/model" ? "/model " : selectedCommand.name);
+      }
+      return;
+    }
 
     if (value.startsWith("/") && !value.includes(" ")) {
       const suggestions = commandMatches();
@@ -602,26 +619,26 @@ function App() {
               backgroundColor="#202631"
               padding={1}
               flexDirection="column"
-              gap={1}
-              maxHeight={8}
+              gap={0}
+              maxHeight={9}
             >
-              <For each={commandMatches()}>
-                {(command, index) => (
+              <For each={visibleCommandMatches()}>
+                {(entry) => (
                   <box
                     flexDirection="row"
                     gap={2}
                     paddingX={1}
-                    backgroundColor={index() === commandIndex() ? "#3B536F" : "#202631"}
+                    backgroundColor={entry.index === commandIndex() ? "#3B536F" : "#202631"}
                   >
-                    <text fg={index() === commandIndex() ? "#FFFFFF" : "#88C0D0"}>
-                      {index() === commandIndex() ? "›" : " "}
-                      {command.name}
+                    <text fg={entry.index === commandIndex() ? "#FFFFFF" : "#88C0D0"}>
+                      {entry.index === commandIndex() ? "›" : " "}
+                      {entry.command.name}
                     </text>
-                    <text fg="#AAB4C5">{command.description}</text>
+                    <text fg="#AAB4C5">{entry.command.description}</text>
                   </box>
                 )}
               </For>
-              <text fg="#AAB4C5">↑/↓ auswählen · Tab ergänzen · Enter ausführen</text>
+              <text fg="#AAB4C5">↑/↓ blättern · Tab ergänzen · Enter auswählen</text>
             </box>
           </Show>
 
