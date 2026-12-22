@@ -6,7 +6,7 @@ import {
   useTerminalDimensions,
 } from "@opentui/solid";
 import { createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
-import { listModels, streamChat, type OllamaMessage } from "./ollama";
+import { listModels, streamChat, unloadModel, type OllamaMessage } from "./ollama";
 
 const OLLAMA_URL = (process.env.PICODE_OLLAMA_URL ?? "http://127.0.0.1:11434").replace(/\/+$/, "");
 const CONTEXT_LENGTH = Number.parseInt(process.env.PICODE_CONTEXT ?? "8192", 10);
@@ -66,6 +66,7 @@ function App() {
   const [commandIndex, setCommandIndex] = createSignal(0);
   const [toast, setToast] = createSignal("");
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
+  let activeModel: string | null = null;
 
   const isTooSmall = () =>
     terminal().width < MIN_WIDTH || terminal().height < MIN_HEIGHT;
@@ -151,11 +152,29 @@ function App() {
     }
   });
 
-  function selectModel(name: string) {
-    setSelectedModel(name);
+  async function selectModel(name: string) {
+    const previousModel = activeModel;
     setModelPickerOpen(false);
+
+    if (previousModel && previousModel !== name) {
+      setBusy(true);
+      setStatus(`Entlade ${previousModel} aus dem RAM …`);
+      try {
+        await unloadModel(OLLAMA_URL, previousModel);
+        activeModel = null;
+      } catch (cause) {
+        const message = cause instanceof Error ? cause.message : String(cause);
+        setError(`Modellwechsel abgebrochen: ${message}`);
+        setStatus(`Modell bleibt geladen: ${previousModel}`);
+        return;
+      } finally {
+        setBusy(false);
+      }
+    }
+
+    setSelectedModel(name);
     setStatus(`Modell: ${name}`);
-    setError("");
+    setError('');
   }
 
   function handleDraftInput(value: string) {
@@ -191,7 +210,7 @@ function App() {
       const requested = value.slice("/model ".length).trim();
       const match = models().find((name) => name === requested);
       if (match) {
-        selectModel(match);
+        await selectModel(match);
       } else {
         setError(`Modell nicht gefunden: ${requested}. Nutze /models.`);
       }
@@ -232,7 +251,9 @@ function App() {
     setModelPickerOpen(false);
     setError("");
     setBusy(true);
-    setStatus(`Generiere mit ${selectedModel()} …`);
+    const requestModel = selectedModel();
+    activeModel = requestModel;
+    setStatus(`Generiere mit ${requestModel} …`);
 
     const userMessage: OllamaMessage = { role: "user", content: value };
     const requestMessages = [...conversation(), userMessage];
@@ -248,7 +269,7 @@ function App() {
     try {
       const result = await streamChat({
         baseUrl: OLLAMA_URL,
-        model: selectedModel(),
+        model: requestModel,
         messages: requestMessages,
         contextLength: CONTEXT_LENGTH,
         onToken: (token) => {
@@ -266,7 +287,7 @@ function App() {
           line.id === assistantId ? { ...line, metrics: result.metrics } : line,
         ),
       );
-      setStatus(`Bereit · ${selectedModel()}`);
+      setStatus(`Bereit · ${requestModel}`);
       if (!result.answer) {
         setError("Das Modell hat keinen Antworttext zurückgegeben.");
       }
@@ -350,7 +371,7 @@ function App() {
                     }))}
                     onSelect={(_index, option) => {
                       if (typeof option?.value === "string") {
-                        selectModel(option.value);
+                        void selectModel(option.value);
                       }
                     }}
                     showDescription={false}
