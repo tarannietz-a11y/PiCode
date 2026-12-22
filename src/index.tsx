@@ -40,6 +40,8 @@ interface ChatLine {
   conversationStartIndex?: number;
   model?: string;
   metrics?: ChatMetrics;
+  thinking?: string;
+  thinkingMode?: "enabled" | "unsupported" | "default";
 }
 
 interface CommandOption {
@@ -401,7 +403,7 @@ function App() {
         content: value,
         conversationStartIndex: baseConversation.length,
       },
-      { id: assistantId, role: "assistant", content: "", model: requestModel },
+      { id: assistantId, role: "assistant", content: "", model: requestModel, thinking: "" },
     ]);
 
     try {
@@ -414,6 +416,22 @@ function App() {
           setChat((previous) =>
             previous.map((line) =>
               line.id === assistantId ? { ...line, content: line.content + token } : line,
+            ),
+          );
+        },
+        onThinking: (token) => {
+          setChat((previous) =>
+            previous.map((line) =>
+              line.id === assistantId
+                ? { ...line, thinking: (line.thinking ?? "") + token }
+                : line,
+            ),
+          );
+        },
+        onThinkingMode: (mode) => {
+          setChat((previous) =>
+            previous.map((line) =>
+              line.id === assistantId ? { ...line, thinkingMode: mode } : line,
             ),
           );
         },
@@ -560,6 +578,24 @@ function App() {
                   ) : (
                     <box flexDirection="column" padding={1} gap={1}>
                       <text fg="#A3BE8C">Assistant</text>
+                      <Show when={(line.thinking ?? "").length > 0 || (streamingAssistantId() === line.id && line.thinkingMode === "enabled")}>
+                        <box
+                          border
+                          borderStyle="rounded"
+                          borderColor="#5E81AC"
+                          padding={1}
+                          flexDirection="column"
+                          gap={1}
+                        >
+                          <text fg="#88C0D0">Thinking</text>
+                          <markdown
+                            width="100%"
+                            content={line.thinking || "Denke nach …"}
+                            syntaxStyle={markdownSyntaxStyle}
+                            conceal
+                          />
+                        </box>
+                      </Show>
                       <markdown
                         width="100%"
                         content={line.content || (busy() ? "…" : "")}
@@ -580,6 +616,15 @@ function App() {
                       />
                       <Show when={line.model}>
                         <text fg="#AAB4C5">Modell: {line.model}</text>
+                      </Show>
+                      <Show when={line.thinkingMode}>
+                        <text fg={line.thinkingMode === "enabled" ? "#8FBCBB" : "#AAB4C5"}>
+                          {line.thinkingMode === "enabled"
+                            ? "Thinking: aktiviert"
+                            : line.thinkingMode === "unsupported"
+                              ? "Thinking: vom Modell nicht unterstützt"
+                              : "Thinking: Modellstandard"}
+                        </text>
                       </Show>
                       <Show when={line.metrics}>
                         <text fg="#8FBCBB">
