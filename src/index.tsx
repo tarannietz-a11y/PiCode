@@ -113,7 +113,10 @@ function App() {
   const visibleCommandMatches = createMemo(() => {
     const matches = commandMatches();
     const visibleCount = 4;
-    const start = Math.max(0, Math.min(commandIndex(), matches.length - visibleCount));
+    const start = Math.max(
+      0,
+      Math.min(commandIndex() - (visibleCount - 1), matches.length - visibleCount),
+    );
     return matches
       .slice(start, start + visibleCount)
       .map((command, offset) => ({ command, index: start + offset }));
