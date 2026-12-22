@@ -34,6 +34,7 @@ interface ChatLine {
   id: string;
   role: "user" | "assistant";
   content: string;
+  conversationStartIndex?: number;
   metrics?: ChatMetrics;
 }
 
@@ -70,6 +71,7 @@ function App() {
   const [chat, setChat] = createSignal<ChatLine[]>([]);
   const [conversation, setConversation] = createSignal<OllamaMessage[]>([SYSTEM_MESSAGE]);
   const [draft, setDraft] = createSignal("");
+  const [editingPromptId, setEditingPromptId] = createSignal<string | null>(null);
   const [status, setStatus] = createSignal("Verbinde mit Ollama …");
   const [error, setError] = createSignal("");
   const [busy, setBusy] = createSignal(false);
@@ -180,6 +182,45 @@ function App() {
       return;
     }
 
+    if (key.name === "escape" && editingPromptId()) {
+      setEditingPromptId(null);
+      setDraft("");
+      return;
+    }
+
+    if (
+      key.name === "up" &&
+      !modelPickerOpen() &&
+      !busy() &&
+      (!draft().trim() || editingPromptId())
+    ) {
+      const prompts = chat().filter((line) => line.role === "user");
+      const currentIndex = editingPromptId()
+        ? prompts.findIndex((line) => line.id === editingPromptId())
+        : prompts.length;
+      const target = prompts[currentIndex - 1];
+      if (target) {
+        setEditingPromptId(target.id);
+        setDraft(target.content);
+        setError("");
+      }
+      return;
+    }
+
+    if (key.name === "down" && editingPromptId() && !busy()) {
+      const prompts = chat().filter((line) => line.role === "user");
+      const currentIndex = prompts.findIndex((line) => line.id === editingPromptId());
+      const target = prompts[currentIndex + 1];
+      if (target) {
+        setEditingPromptId(target.id);
+        setDraft(target.content);
+      } else {
+        setEditingPromptId(null);
+        setDraft("");
+      }
+      return;
+    }
+
     if (key.name === "c" && key.ctrl) {
       renderer.destroy();
     }
@@ -253,6 +294,7 @@ function App() {
     if (value === "/clear") {
       setChat([]);
       setConversation([SYSTEM_MESSAGE]);
+      setEditingPromptId(null);
       setError("");
       setStatus("Gesprächskontext zurückgesetzt");
       return;
@@ -288,14 +330,36 @@ function App() {
     activeModel = requestModel;
     setStatus(`Generiere mit ${requestModel} …`);
 
+    const editTargetId = editingPromptId();
+    let baseConversation = conversation();
+    let baseChat = chat();
+
+    if (editTargetId) {
+      const targetIndex = baseChat.findIndex(
+        (line) => line.id === editTargetId && line.role === "user",
+      );
+      if (targetIndex >= 0) {
+        const target = baseChat[targetIndex]!;
+        baseConversation = baseConversation.slice(0, target.conversationStartIndex ?? 1);
+        baseChat = baseChat.slice(0, targetIndex);
+      }
+      setEditingPromptId(null);
+    }
+
     const userMessage: OllamaMessage = { role: "user", content: value };
-    const requestMessages = [...conversation(), userMessage];
+    const requestMessages = [...baseConversation, userMessage];
     setConversation(requestMessages);
 
+    const userMessageId = crypto.randomUUID();
     const assistantId = crypto.randomUUID();
-    setChat((previous) => [
-      ...previous,
-      { id: crypto.randomUUID(), role: "user", content: value },
+    setChat([
+      ...baseChat,
+      {
+        id: userMessageId,
+        role: "user",
+        content: value,
+        conversationStartIndex: baseConversation.length,
+      },
       { id: assistantId, role: "assistant", content: "" },
     ]);
 
@@ -433,40 +497,57 @@ function App() {
                 </box>
               </Show>
               <For each={chat()}>
-                {(line) => (
-                  <box flexDirection="column" padding={1} gap={1}>
-                    <text fg={line.role === "user" ? "#88C0D0" : "#A3BE8C"}>
-                      {line.role === "user" ? "Du" : "Assistant"}
-                    </text>
-                    <text fg="#ECEFF4" selectable>{line.content || (busy() ? "…" : "")}</text>
-                    <Show when={line.metrics}>
-                      <text fg="#8FBCBB">
-                        {"Load: " + (
-                          line.metrics?.loadDurationSeconds !== null &&
-                          line.metrics?.loadDurationSeconds !== undefined
-                            ? formatDuration(line.metrics.loadDurationSeconds)
-                            : "n/a"
-                        )}
-                        {" · Gen: " + (
-                          line.metrics?.generationDurationSeconds !== null &&
-                          line.metrics?.generationDurationSeconds !== undefined
-                            ? formatDuration(line.metrics.generationDurationSeconds)
-                            : "n/a"
-                        )}
-                        {" · " + (
-                          line.metrics?.tokensPerSecond !== null &&
-                          line.metrics?.tokensPerSecond !== undefined
-                            ? line.metrics.tokensPerSecond.toFixed(1) + " tok/s"
-                            : "tok/s n/a"
-                        )}
-                        {" · Total: " + formatDuration(line.metrics?.totalDurationSeconds ?? 0)}
-                        {line.metrics?.completionTokens !== null && line.metrics?.completionTokens !== undefined
-                          ? " · " + line.metrics.completionTokens + " Tokens"
-                          : ""}
-                      </text>
-                    </Show>
-                  </box>
-                )}
+                {(line) =>
+                  line.role === "user" ? (
+                    <box
+                      border
+                      borderStyle="rounded"
+                      borderColor={editingPromptId() === line.id ? "#EBCB8B" : "#5E81AC"}
+                      padding={1}
+                      flexDirection="column"
+                      gap={1}
+                    >
+                      <box flexDirection="row" justifyContent="space-between">
+                        <text fg="#88C0D0">Du</text>
+                        <text fg={editingPromptId() === line.id ? "#EBCB8B" : "#AAB4C5"}>
+                          {editingPromptId() === line.id ? "Wird bearbeitet" : "Prompt · ↑ bearbeiten"}
+                        </text>
+                      </box>
+                      <text fg="#ECEFF4" selectable>{line.content}</text>
+                    </box>
+                  ) : (
+                    <box flexDirection="column" padding={1} gap={1}>
+                      <text fg="#A3BE8C">Assistant</text>
+                      <text fg="#ECEFF4" selectable>{line.content || (busy() ? "…" : "")}</text>
+                      <Show when={line.metrics}>
+                        <text fg="#8FBCBB">
+                          {"Load: " + (
+                            line.metrics?.loadDurationSeconds !== null &&
+                            line.metrics?.loadDurationSeconds !== undefined
+                              ? formatDuration(line.metrics.loadDurationSeconds)
+                              : "n/a"
+                          )}
+                          {" · Gen: " + (
+                            line.metrics?.generationDurationSeconds !== null &&
+                            line.metrics?.generationDurationSeconds !== undefined
+                              ? formatDuration(line.metrics.generationDurationSeconds)
+                              : "n/a"
+                          )}
+                          {" · " + (
+                            line.metrics?.tokensPerSecond !== null &&
+                            line.metrics?.tokensPerSecond !== undefined
+                              ? line.metrics.tokensPerSecond.toFixed(1) + " tok/s"
+                              : "tok/s n/a"
+                          )}
+                          {" · Total: " + formatDuration(line.metrics?.totalDurationSeconds ?? 0)}
+                          {line.metrics?.completionTokens !== null && line.metrics?.completionTokens !== undefined
+                            ? " · " + line.metrics.completionTokens + " Tokens"
+                            : ""}
+                        </text>
+                      </Show>
+                    </box>
+                  )
+                }
               </For>
             </scrollbox>
           </Show>
@@ -510,12 +591,22 @@ function App() {
             <input
               focused={!busy() && !modelPickerOpen()}
               value={draft()}
-              placeholder={busy() ? "Modell antwortet …" : "Nachricht eingeben oder /help"}
+              placeholder={
+                busy()
+                  ? "Modell antwortet …"
+                  : editingPromptId()
+                    ? "Prompt bearbeiten und Enter drücken"
+                    : "Nachricht eingeben oder /help"
+              }
               onInput={handleDraftInput}
               onSubmit={(value) => void handleSubmit(value)}
               width="100%"
             />
           </box>
+
+          <Show when={editingPromptId()}>
+            <text fg="#EBCB8B">Prompt bearbeiten · ↑/↓ ältere oder neuere Prompts · Enter ersetzt den Verlauf ab hier · Esc abbrechen</text>
+          </Show>
 
           <box flexDirection="row" justifyContent="space-between">
             <text fg={busy() ? "#EBCB8B" : "#A3BE8C"}>
