@@ -44,7 +44,7 @@ bun run typecheck
 - Type `/model MODEL_NAME` to select a model by its exact Ollama name.
 - Type `/new [TITLE]` to create a chat and `/chats` to switch between saved chats.
 - Type `/context` to pick a context size or `/context NUMBER` to set a custom value for the selected model.
-- Type `/compact` to compact the older conversation manually; automatic compaction starts near 72% of the configured context estimate.
+- Type `/compact` to compact the older conversation manually; automatic compaction prepares a summary in the background near 72% of the configured context estimate.
 - Type `/clear` to clear the current chat's conversation context.
 - Type `/help` to show available commands.
 - Press `Esc` twice quickly while the model is generating to interrupt it; the partial answer is kept.
@@ -77,12 +77,12 @@ http://127.0.0.1:11434
 Override the Ollama URL or context length with environment variables:
 
 ```bash
-PICODE_OLLAMA_URL=http://127.0.0.1:11434 PICODE_CONTEXT=8192 bun run start
+PICODE_OLLAMA_URL=http://127.0.0.1:11434 PICODE_CONTEXT=8192 PICODE_COMPACTION_KEEP_TOKENS=2048 bun run start
 ```
 
 The default context length is 8192 tokens. Use `/context` to choose 2048, 4096, 8192, 16384 or 32768 tokens, or set a custom value with `/context NUMBER` (1024–32768). The chosen context length is saved separately per model and sent as Ollama's `num_ctx` option. Larger context windows consume more RAM.
 
-Use `/new [TITLE]` to create another chat and `/chats` to switch between saved chats. `/compact` manually summarizes the older conversation. PiCode also starts automatic compaction when its rough character-based token estimate reaches 72% of the configured context window. Compaction replaces older turns in the model context with a structured summary and retains a recent tail verbatim; the original visible chat remains available. Prompts before the compaction boundary are kept visible but cannot be edited against the compacted context.
+Use `/new [TITLE]` to create another chat and `/chats` to switch between saved chats. `/compact` manually summarizes the older conversation. PiCode starts a background compaction after a completed response when its rough character-based token estimate reaches 72% of the configured context window; if a saved session is already over the threshold, the next request performs the compaction before generation. The summary is a structured handoff with Objective, Decisions, Completed work, Active work, Blockers, Next move and Relevant files. Later compactions fold the previous summary together with the newer older-history segment, so earlier checkpoints are carried forward rather than dropped. The recent tail stays verbatim, and the current user request is appended after the checkpoint as pending work. Its target size defaults to 25% of the context window (clamped to 256–2,048 tokens) and can be overridden with `PICODE_COMPACTION_KEEP_TOKENS`; the value is clamped to at most 75% of the configured context to leave room for the summary and next prompt. The original visible chat remains available. Prompts before the compaction boundary are kept visible but cannot be edited against the compacted context. PiCode currently sends text-only user/assistant/system messages to Ollama, so tool-output trimming and attachment summarization are not applicable yet. Native provider compaction is not exposed by Ollama's chat API.
 
 Before each chat request, PiCode checks the selected model's thinking metadata via Ollama's `/api/show`. Thinking is enabled at the model's default level (or the lowest available level when no default is advertised) only when supported. Thinking appears as a yellow, clickable `Thinking ...` row; expanding it reveals the model-provided thinking text in grey, separately from the final answer. When you switch models, PiCode first asks Ollama to unload the previously used model and only then allows the next model to load.
 
