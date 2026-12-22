@@ -72,7 +72,7 @@ Override the Ollama URL or context length with environment variables:
 PICODE_OLLAMA_URL=http://127.0.0.1:11434 PICODE_CONTEXT=8192 bun run start
 ```
 
-The default context length is 8192 tokens. PiCode currently sends non-thinking chat requests and keeps the model loaded for 30 minutes after use.
+The default context length is 8192 tokens. PiCode sends non-thinking chat requests and keeps the active model loaded for up to 2 minutes after the last request. When you switch models, PiCode first asks Ollama to unload the previously used model and only then allows the next model to load.
 
 ## Current scope (0.1.x)
 
