@@ -56,6 +56,7 @@ interface ChatLine {
   metrics?: ChatMetrics;
   thinking?: string;
   thinkingMode?: "enabled" | "unsupported" | "default";
+  interrupted?: boolean;
 }
 
 interface CommandOption {
@@ -127,6 +128,8 @@ function App() {
   const [expandedThinkingIds, setExpandedThinkingIds] = createSignal<string[]>([]);
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
   let activeModel: string | null = null;
+  let activeRequestController: AbortController | null = null;
+  let lastInterruptEscapeAt = 0;
 
   const isTooSmall = () =>
     terminal().width < MIN_WIDTH || terminal().height < MIN_HEIGHT;
@@ -405,6 +408,26 @@ function App() {
   });
 
   useKeyboard((key) => {
+    if (key.name === "escape" && busy() && activeRequestController) {
+      const now = Date.now();
+      if (now - lastInterruptEscapeAt <= 700) {
+        lastInterruptEscapeAt = 0;
+        activeRequestController.abort();
+        if (toastTimer) clearTimeout(toastTimer);
+        setToast("Antwort wird unterbrochen …");
+        toastTimer = setTimeout(() => setToast(""), 1800);
+      } else {
+        lastInterruptEscapeAt = now;
+        if (toastTimer) clearTimeout(toastTimer);
+        setToast("Noch einmal Esc zum Unterbrechen");
+        toastTimer = setTimeout(() => {
+          setToast("");
+          lastInterruptEscapeAt = 0;
+        }, 1800);
+      }
+      return;
+    }
+
     if (key.name === "escape" && (chatPickerOpen() || contextPickerOpen())) {
       setChatPickerOpen(false);
       setContextPickerOpen(false);
@@ -767,12 +790,17 @@ function App() {
     setChat(pendingChat);
     updateActiveSession(pendingChat, requestMessages);
 
+    const requestController = new AbortController();
+    activeRequestController = requestController;
+    lastInterruptEscapeAt = 0;
+
     try {
       const result = await streamChat({
         baseUrl: OLLAMA_URL,
         model: requestModel,
         messages: requestMessages,
         contextLength: currentContextLength(),
+        signal: requestController.signal,
         onToken: (token) => {
           setChat((previous) =>
             previous.map((line) =>
@@ -813,15 +841,38 @@ function App() {
         setError("Das Modell hat keinen Antworttext zurückgegeben.");
       }
     } catch (cause) {
-      const message = cause instanceof Error ? cause.message : String(cause);
-      const failedChat = chat().map((line) =>
-        line.id === assistantId ? { ...line, content: `Fehler: ${message}` } : line,
-      );
-      setChat(failedChat);
-      updateActiveSession(failedChat, conversation());
-      setStatus("Anfrage fehlgeschlagen");
-      setError(message);
+      if (requestController.signal.aborted) {
+        const interruptedChat = chat().map((line) =>
+          line.id === assistantId ? { ...line, interrupted: true } : line,
+        );
+        const partialAnswer =
+          interruptedChat.find((line) => line.id === assistantId)?.content ?? "";
+        const interruptedConversation = partialAnswer
+          ? [...requestMessages, { role: "assistant" as const, content: partialAnswer }]
+          : requestMessages;
+        setChat(interruptedChat);
+        setConversation(interruptedConversation);
+        updateActiveSession(interruptedChat, interruptedConversation);
+        setStatus("Antwort unterbrochen");
+        setError("");
+        if (toastTimer) clearTimeout(toastTimer);
+        setToast("Antwort unterbrochen");
+        toastTimer = setTimeout(() => setToast(""), 2200);
+      } else {
+        const message = cause instanceof Error ? cause.message : String(cause);
+        const failedChat = chat().map((line) =>
+          line.id === assistantId ? { ...line, content: `Fehler: ${message}` } : line,
+        );
+        setChat(failedChat);
+        updateActiveSession(failedChat, conversation());
+        setStatus("Anfrage fehlgeschlagen");
+        setError(message);
+      }
     } finally {
+      if (activeRequestController === requestController) {
+        activeRequestController = null;
+      }
+      lastInterruptEscapeAt = 0;
       setStreamingAssistantId(null);
       setBusy(false);
     }
@@ -1073,6 +1124,9 @@ function App() {
                           selectable: true,
                         }}
                       />
+                      <Show when={line.interrupted}>
+                        <text fg="#EBCB8B">⏹ Antwort unterbrochen</text>
+                      </Show>
                       <Show when={line.model}>
                         <text fg="#AAB4C5">Modell: {line.model}</text>
                       </Show>
@@ -1176,7 +1230,11 @@ function App() {
 
           <box flexDirection="row" justifyContent="space-between">
             <text fg={busy() ? "#EBCB8B" : "#A3BE8C"}>
-              {busy() ? "● Modell arbeitet" : `● ${status()}`}
+              {busy()
+                ? activeRequestController
+                  ? "● Modell arbeitet · Esc Esc unterbricht"
+                  : "● Modell arbeitet"
+                : `● ${status()}`}
             </text>
             <text fg="#AAB4C5">
               /chats · /new · /context · /compact · {terminal().width}×{terminal().height}
