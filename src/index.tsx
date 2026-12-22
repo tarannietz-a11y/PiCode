@@ -1,4 +1,9 @@
 import {
+  createClipboard,
+  createHostClipboard,
+  createRendererClipboardAdapter,
+} from "@opentui/core";
+import {
   render,
   useKeyboard,
   useRenderer,
@@ -53,6 +58,10 @@ function formatDuration(seconds: number): string {
 function App() {
   const renderer = useRenderer();
   const terminal = useTerminalDimensions();
+  const clipboard = createClipboard({
+    host: createHostClipboard(),
+    terminal: createRendererClipboardAdapter(renderer),
+  });
 
   const [models, setModels] = createSignal<string[]>([]);
   const [selectedModel, setSelectedModel] = createSignal("");
@@ -105,18 +114,33 @@ function App() {
 
   onCleanup(() => {
     if (toastTimer) clearTimeout(toastTimer);
+    void clipboard.dispose().catch(() => undefined);
   });
 
   useSelectionHandler((selection) => {
     const selectedText = selection.getSelectedText();
     if (!selectedText || !selectedText.trim()) return;
 
-    const copied = renderer.copyToClipboardOSC52(selectedText);
-    const summary = `${selectedText.length} chars Copied to Clipboard!`;
+    void clipboard
+      .writeText(selectedText, { destination: "best-available" })
+      .then((result) => {
+        const hostStatus = result.host?.status ?? "not-attempted";
+        const terminalStatus = result.terminal?.status ?? "not-attempted";
+        const copied = hostStatus === "written" || terminalStatus === "attempted";
+        const message = copied
+          ? `${selectedText.length} chars Copied to Clipboard!`
+          : `Clipboard failed (${hostStatus} / ${terminalStatus})`;
 
-    if (toastTimer) clearTimeout(toastTimer);
-    setToast(copied ? summary : "Clipboard write unavailable");
-    toastTimer = setTimeout(() => setToast(""), 2400);
+        if (toastTimer) clearTimeout(toastTimer);
+        setToast(message);
+        toastTimer = setTimeout(() => setToast(""), 2400);
+      })
+      .catch((cause) => {
+        const message = cause instanceof Error ? cause.message : String(cause);
+        if (toastTimer) clearTimeout(toastTimer);
+        setToast(`Clipboard error: ${message.slice(0, 60)}`);
+        toastTimer = setTimeout(() => setToast(""), 4000);
+      });
   });
 
   useKeyboard((key) => {
@@ -405,7 +429,7 @@ function App() {
                     <text fg={line.role === "user" ? "#88C0D0" : "#A3BE8C"}>
                       {line.role === "user" ? "Du" : "Assistant"}
                     </text>
-                    <text fg="#ECEFF4">{line.content || (busy() ? "…" : "")}</text>
+                    <text fg="#ECEFF4" selectable>{line.content || (busy() ? "…" : "")}</text>
                     <Show when={line.metrics}>
                       <text fg="#8FBCBB">
                         {line.metrics?.tokensPerSecond !== null && line.metrics?.tokensPerSecond !== undefined
