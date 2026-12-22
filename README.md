@@ -48,7 +48,7 @@ Conversation messages are kept in memory for the current PiCode process. They ar
 
 ## Text selection and clipboard
 
-OpenTUI's mouse text selection is enabled. When a selection is completed, PiCode attempts to copy the selected text through the terminal's OSC 52 clipboard support and shows a short notification in the upper-right corner. Clipboard behavior depends on terminal support for OSC 52.
+OpenTUI's mouse text selection is enabled for chat messages. When a selection is completed, PiCode writes to the local system clipboard through the native Wayland/X11 backend when available, with terminal OSC 52 as a fallback. A notification appears in the upper-right corner and reports clipboard failures.
 
 ## Response metrics
 
