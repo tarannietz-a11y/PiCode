@@ -35,6 +35,8 @@ bun run typecheck
 ## Usage
 
 - Type a message and press Enter to chat.
+- Type `/` to open command suggestions above the composer.
+- Use Up/Down to navigate command suggestions, Tab to complete, and Enter to run.
 - Type `/models` to open the interactive local model picker.
 - Use Up/Down and Enter to select a model; Escape closes the picker.
 - Type `/model MODEL_NAME` to select a model by its exact Ollama name.
@@ -43,6 +45,14 @@ bun run typecheck
 - Type `/exit` or press Ctrl+C to quit.
 
 Conversation messages are kept in memory for the current PiCode process. They are sent back to Ollama on each turn so the model has the conversation context. Sessions are not persisted yet.
+
+## Text selection and clipboard
+
+OpenTUI's mouse text selection is enabled. When a selection is completed, PiCode attempts to copy the selected text through the terminal's OSC 52 clipboard support and shows a short notification in the upper-right corner. Clipboard behavior depends on terminal support for OSC 52.
+
+## Response metrics
+
+After each assistant response, PiCode displays the generation rate in tokens per second and the total duration reported by Ollama. When available, it also displays the completion token count.
 
 ## Terminal size
 
@@ -64,14 +74,16 @@ PICODE_OLLAMA_URL=http://127.0.0.1:11434 PICODE_CONTEXT=8192 bun run start
 
 The default context length is 8192 tokens. PiCode currently sends non-thinking chat requests and keeps the model loaded for 30 minutes after use.
 
-## Current scope (0.1.0)
+## Current scope (0.1.x)
 
 - OpenTUI + SolidJS terminal interface
 - Terminal-size guard with current and minimum dimensions
 - Local model discovery through Ollama
-- Interactive `/models` picker
+- Interactive `/models` picker and inline slash-command suggestions
 - Streaming chat through Ollama's native `/api/chat` endpoint
 - Conversation context maintained during the current session
+- Automatic copy-on-selection using OSC 52, with a transient toast
+- Per-response tokens/second, duration and completion-token metrics
 - `/model`, `/clear`, `/help` and `/exit` commands
 
 Agent tools, persistent sessions, project context and editing capabilities are intentionally not part of this first version.
