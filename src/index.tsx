@@ -64,6 +64,13 @@ interface CommandOption {
   description: string;
 }
 
+interface BackgroundCompaction {
+  sessionId: string | null;
+  model: string;
+  sourceConversation: OllamaMessage[];
+  promise: ReturnType<typeof compactConversation>;
+}
+
 const COMMANDS: CommandOption[] = [
   { name: "/chats", description: "Gespeicherte Chats öffnen" },
   { name: "/clear", description: "Aktuellen Chat leeren" },
@@ -130,6 +137,7 @@ function App() {
   let activeModel: string | null = null;
   let activeRequestController: AbortController | null = null;
   let lastInterruptEscapeAt = 0;
+  let backgroundCompaction: BackgroundCompaction | null = null;
 
   const isTooSmall = () =>
     terminal().width < MIN_WIDTH || terminal().height < MIN_HEIGHT;
@@ -230,6 +238,7 @@ function App() {
   }
 
   async function activateSession(id: string) {
+    await waitForBackgroundCompaction();
     updateActiveSession();
     const selected = sessions().find((session) => session.id === id);
     if (!selected) return;
@@ -293,6 +302,105 @@ function App() {
         conversationStartIndex: 2 + line.conversationStartIndex - retainedStartIndex,
       };
     });
+  }
+
+  function compactionNotice(
+    lines: ChatLine[],
+    retainedStartIndex: number,
+    keptMessages: number,
+    label: "manual" | "background" | "automatic",
+  ): ChatLine[] {
+    const prefix =
+      label === "manual"
+        ? "Kontext komprimiert"
+        : label === "background"
+          ? "Hintergrund-Compaction abgeschlossen"
+          : "Automatische Compaction abgeschlossen";
+    return [
+      ...remapChatAfterCompaction(lines, retainedStartIndex),
+      {
+        id: crypto.randomUUID(),
+        role: "assistant",
+        content:
+          prefix +
+          ": Älterer Verlauf wurde in einer Handoff-Zusammenfassung gesichert; die letzten " +
+          keptMessages +
+          " Nachrichten bleiben unverändert im Modellkontext.",
+      },
+    ];
+  }
+
+  function startBackgroundCompaction(
+    messages: OllamaMessage[],
+    lines: ChatLine[],
+    model: string,
+    contextLength: number,
+  ) {
+    const dialogueCount = messages.filter((message) => message.role !== "system").length;
+    if (
+      backgroundCompaction ||
+      dialogueCount < 3 ||
+      !shouldCompactConversation(messages, contextLength)
+    ) {
+      return;
+    }
+
+    const pending: BackgroundCompaction = {
+      sessionId: activeSessionId(),
+      model,
+      sourceConversation: messages,
+      promise: compactConversation({
+        baseUrl: OLLAMA_URL,
+        model,
+        messages,
+        contextLength,
+      }),
+    };
+    backgroundCompaction = pending;
+    setStatus("Compaction wird im Hintergrund vorbereitet …");
+
+    void pending.promise
+      .then((result) => {
+        if (!result.compacted || result.retainedStartIndex === null) return;
+        if (
+          backgroundCompaction !== pending ||
+          activeSessionId() !== pending.sessionId ||
+          selectedModel() !== pending.model ||
+          conversation() !== pending.sourceConversation
+        ) {
+          return;
+        }
+
+        const compactedChat = compactionNotice(
+          lines,
+          result.retainedStartIndex,
+          result.keptMessages,
+          "background",
+        );
+        setConversation(result.messages);
+        setChat(compactedChat);
+        updateActiveSession(compactedChat, result.messages);
+        setStatus("Hintergrund-Compaction abgeschlossen");
+      })
+      .catch((cause) => {
+        if (backgroundCompaction !== pending || activeSessionId() !== pending.sessionId) return;
+        const message = cause instanceof Error ? cause.message : String(cause);
+        setError("Hintergrund-Compaction fehlgeschlagen: " + message);
+        setStatus("Hintergrund-Compaction fehlgeschlagen");
+      })
+      .finally(() => {
+        if (backgroundCompaction === pending) backgroundCompaction = null;
+      });
+  }
+
+  async function waitForBackgroundCompaction() {
+    const pending = backgroundCompaction;
+    if (!pending) return;
+    try {
+      await pending.promise;
+    } catch {
+      // The background task reports its own error and the next request can retry.
+    }
   }
 
   async function refreshModels() {
@@ -521,6 +629,7 @@ function App() {
   });
 
   async function selectModel(name: string) {
+    await waitForBackgroundCompaction();
     const previousModel = activeModel;
     setModelPickerOpen(false);
 
@@ -631,6 +740,7 @@ function App() {
     }
 
     if (value === "/compact") {
+      await waitForBackgroundCompaction();
       if (!selectedModel()) {
         setError("Wähle zuerst ein Modell aus.");
         return;
@@ -650,17 +760,12 @@ function App() {
           setStatus("Zu wenig Gesprächsverlauf für eine Compaction.");
           return;
         }
-        const compactedChat = [
-          ...remapChatAfterCompaction(chat(), result.retainedStartIndex),
-          {
-            id: crypto.randomUUID(),
-            role: "assistant" as const,
-            content:
-              "Kontext komprimiert. Ältere Nachrichten wurden zusammengefasst; die letzten " +
-              result.keptMessages +
-              " Nachrichten bleiben unverändert im Modellkontext.",
-          },
-        ];
+        const compactedChat = compactionNotice(
+          chat(),
+          result.retainedStartIndex,
+          result.keptMessages,
+          "manual",
+        );
         setConversation(result.messages);
         setChat(compactedChat);
         setStatus(
@@ -721,10 +826,34 @@ function App() {
     activeModel = requestModel;
     setStatus(`Generiere mit ${requestModel} …`);
 
-    const editTargetId = editingPromptId();
     let baseConversation = conversation();
     let baseChat = chat();
+    const pendingCompaction = backgroundCompaction;
+    if (
+      pendingCompaction &&
+      pendingCompaction.sessionId === activeSessionId() &&
+      pendingCompaction.model === requestModel
+    ) {
+      try {
+        const prepared = await pendingCompaction.promise;
+        if (prepared.compacted && prepared.retainedStartIndex !== null) {
+          baseConversation = prepared.messages;
+          baseChat =
+            conversation() === prepared.messages
+              ? chat()
+              : compactionNotice(
+                  baseChat,
+                  prepared.retainedStartIndex,
+                  prepared.keptMessages,
+                  "background",
+                );
+        }
+      } catch {
+        // Keep the original conversation; the normal automatic path can retry.
+      }
+    }
 
+    const editTargetId = editingPromptId();
     if (editTargetId) {
       const targetIndex = baseChat.findIndex(
         (line) => line.id === editTargetId && line.role === "user",
@@ -837,6 +966,12 @@ function App() {
       setChat(completedChat);
       updateActiveSession(completedChat, completedConversation);
       setStatus(`Bereit · ${requestModel}`);
+      startBackgroundCompaction(
+        completedConversation,
+        completedChat,
+        requestModel,
+        currentContextLength(),
+      );
       if (!result.answer) {
         setError("Das Modell hat keinen Antworttext zurückgegeben.");
       }
