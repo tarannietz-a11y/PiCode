@@ -184,7 +184,7 @@ function App() {
     const firstPrompt = nextChat.find((line) => line.role === "user")?.content;
     const title =
       existing.title === "Neuer Chat" && firstPrompt
-        ? firstPrompt.replace(/\\s+/g, " ").slice(0, 48)
+        ? firstPrompt.replace(/\s+/g, " ").slice(0, 48)
         : existing.title;
     const updated: ChatSession = {
       ...existing,
@@ -636,7 +636,6 @@ function App() {
               "Kontext komprimiert. Ältere Nachrichten wurden zusammengefasst; die letzten " +
               result.keptMessages +
               " Nachrichten bleiben unverändert im Modellkontext.",
-            model: "PiCode",
           },
         ];
         setConversation(result.messages);
@@ -735,7 +734,6 @@ function App() {
                 "Automatische Compaction: Älterer Verlauf wurde zusammengefasst, die letzten " +
                 compacted.keptMessages +
                 " Nachrichten bleiben erhalten.",
-              model: "PiCode",
             },
           ];
           setConversation(baseConversation);
