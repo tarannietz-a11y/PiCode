@@ -1218,25 +1218,30 @@ function App() {
     }
 
     const requestModel = selectedModel();
+    setBusy(true);
+    setStatus("Prüfe Modell- und RAM-Grenze …");
     let contextInfo: ModelContextInfo;
     try {
       contextInfo = await refreshModelContextInfo(requestModel);
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : String(cause);
+      setBusy(false);
       setError("Modell-/RAM-Grenze konnte nicht geprüft werden: " + message);
       setStatus("Kontextprüfung fehlgeschlagen");
+      runPendingCommand();
       return;
     }
     if (contextInfo.safeContextLength < 1024) {
+      setBusy(false);
       setError(
         "Derzeit ist nicht genug freier RAM für einen sicheren Kontext ab 1.024 Tokens verfügbar. Schließe andere Programme oder entlade ein anderes Modell.",
       );
+      runPendingCommand();
       return;
     }
 
     setModelPickerOpen(false);
     setError("");
-    setBusy(true);
     activeModel = requestModel;
     setStatus(`Generiere mit ${requestModel} …`);
 
