@@ -1599,7 +1599,7 @@ function App() {
                             <box flexDirection="column" gap={0}>
                               <text fg="#AAB4C5">
                                 Modellmaximum: {info().modelMaxContextLength
-                                  ? info().modelMaxContextLength.toLocaleString("de-DE") + " Tokens"
+                                  ? Number(info().modelMaxContextLength).toLocaleString("de-DE") + " Tokens"
                                   : "unbekannt · konservativer Fallback aktiv"}
                               </text>
                               <text fg="#AAB4C5">
