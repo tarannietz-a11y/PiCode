@@ -23,6 +23,14 @@ import {
   type OllamaMessage,
 } from "./ollama";
 import {
+  QUESTIONS_TOOL,
+  buildQuestionsToolResult,
+  formatQuestionAnswers,
+  parseQuestionsArguments,
+  type QuestionAnswer,
+  type QuestionsArguments,
+} from "./tools/questions";
+import {
   loadAppData,
   saveAppData,
   type AppData,
@@ -69,6 +77,8 @@ const SYSTEM_MESSAGE: OllamaMessage = {
     "- Wenn Code verlangt wird, liefere vollständigen, plausiblen und direkt nutzbaren Code. Erkläre knapp, wo er eingesetzt wird.",
     "",
     "Werkzeuge und Grenzen:",
+    "- Nutze das questions-Tool, wenn für eine Projektentscheidung, Anforderung oder Präferenz wichtige Informationen fehlen und die Antwort den Lösungsweg beeinflusst. Stelle bis zu fünf konkrete Fragen gebündelt mit passenden Optionen.",
+    "- Frage nicht erneut nach Informationen, die der Nutzer bereits genannt hat. Wenn die Aufgabe klar ist, arbeite direkt weiter, statt unnötig Fragen zu stellen.",
     "- Behaupte niemals, ein Werkzeug benutzt, eine Datei geändert oder etwas ausgeführt zu haben, wenn das nicht tatsächlich geschehen ist.",
     "- Wenn du etwas nicht weißt oder nicht kannst, sage es offen und knapp.",
   ].join("\n"),
@@ -84,8 +94,9 @@ interface ChatMetrics {
 
 interface ChatLine {
   id: string;
-  role: "user" | "assistant";
+  role: "user" | "assistant" | "tool";
   content: string;
+  toolName?: string;
   conversationStartIndex?: number;
   model?: string;
   metrics?: ChatMetrics;
@@ -160,6 +171,15 @@ function App() {
   const [contextPickerOpen, setContextPickerOpen] = createSignal(false);
   const [systemEditorOpen, setSystemEditorOpen] = createSignal(false);
   const [systemPromptDraft, setSystemPromptDraft] = createSignal("");
+  const [questionsState, setQuestionsState] = createSignal<{
+    request: QuestionsArguments;
+    questionIndex: number;
+    highlightedOption: number;
+    selectedOptions: number[];
+    answers: QuestionAnswer[];
+    customMode: boolean;
+    customAnswer: string;
+  } | null>(null);
   const [dataReady, setDataReady] = createSignal(false);
   const [draft, setDraft] = createSignal("");
   const [editingPromptId, setEditingPromptId] = createSignal<string | null>(null);
@@ -177,6 +197,7 @@ function App() {
   let lastInterruptEscapeAt = 0;
   let backgroundCompaction: BackgroundCompaction | null = null;
   let systemPromptTextarea: TextareaRenderable | undefined;
+  let resolveQuestions: ((result: { toolResult: string; display: string }) => void) | null = null;
 
   const isTooSmall = () =>
     terminal().width < MIN_WIDTH || terminal().height < MIN_HEIGHT;
@@ -493,6 +514,83 @@ function App() {
     setStatus("Änderungen am System-Prompt verworfen");
   }
 
+  function requestQuestionAnswers(
+    request: QuestionsArguments,
+  ): Promise<{ toolResult: string; display: string }> {
+    return new Promise((resolve) => {
+      resolveQuestions = resolve;
+      setQuestionsState({
+        request,
+        questionIndex: 0,
+        highlightedOption: 0,
+        selectedOptions: [],
+        answers: [],
+        customMode: false,
+        customAnswer: "",
+      });
+      setStatus("Warte auf deine Antworten · Questions");
+    });
+  }
+
+  function finishQuestions(cancelled = false, finalAnswers?: QuestionAnswer[]) {
+    const state = questionsState();
+    const answers = finalAnswers ?? state?.answers ?? [];
+    const result = {
+      toolResult: buildQuestionsToolResult(answers, cancelled),
+      display: formatQuestionAnswers(answers, cancelled),
+    };
+    setQuestionsState(null);
+    const resolve = resolveQuestions;
+    resolveQuestions = null;
+    resolve?.(result);
+  }
+
+  function submitCurrentQuestion(customAnswer?: string) {
+    const state = questionsState();
+    if (!state) return;
+    const question = state.request.questions[state.questionIndex];
+    if (!question) return;
+
+    const selectedIndices =
+      customAnswer === undefined
+        ? question.multiple
+          ? state.selectedOptions
+          : [state.highlightedOption]
+        : state.selectedOptions;
+    const selectedOptions = selectedIndices
+      .filter((optionIndex) => optionIndex >= 0 && optionIndex < question.options.length)
+      .map((optionIndex) => question.options[optionIndex]!.label);
+    const cleanCustomAnswer = customAnswer?.trim();
+
+    if (selectedOptions.length === 0 && !cleanCustomAnswer) {
+      setError("Bitte wähle mindestens eine Option oder gib eine eigene Antwort ein.");
+      return;
+    }
+
+    const answer: QuestionAnswer = {
+      question: question.question,
+      selectedOptions,
+      ...(cleanCustomAnswer ? { customAnswer: cleanCustomAnswer.slice(0, 500) } : {}),
+    };
+    const nextAnswers = [...state.answers, answer];
+    if (state.questionIndex + 1 >= state.request.questions.length) {
+      finishQuestions(false, nextAnswers);
+      setError("");
+      return;
+    }
+
+    setQuestionsState({
+      ...state,
+      questionIndex: state.questionIndex + 1,
+      highlightedOption: 0,
+      selectedOptions: [],
+      answers: nextAnswers,
+      customMode: false,
+      customAnswer: "",
+    });
+    setError("");
+  }
+
   async function refreshModels() {
     try {
       const available = await listModels(OLLAMA_URL);
@@ -623,6 +721,49 @@ function App() {
   });
 
   useKeyboard((key) => {
+    const activeQuestions = questionsState();
+    if (activeQuestions) {
+      const question = activeQuestions.request.questions[activeQuestions.questionIndex];
+      if (key.name === "escape") {
+        finishQuestions(true);
+        setError("");
+        return;
+      }
+      if (activeQuestions.customMode) {
+        if (key.name === "enter") {
+          submitCurrentQuestion(activeQuestions.customAnswer);
+        }
+        return;
+      }
+      if (key.name === "up" || key.name === "down") {
+        const optionCount = question?.options.length ?? 1;
+        const direction = key.name === "down" ? 1 : -1;
+        setQuestionsState({
+          ...activeQuestions,
+          highlightedOption:
+            (activeQuestions.highlightedOption + direction + optionCount) % optionCount,
+        });
+        return;
+      }
+      if (key.name === "o") {
+        setQuestionsState({ ...activeQuestions, customMode: true, customAnswer: "" });
+        setError("");
+        return;
+      }
+      if (key.name === "space" && question?.multiple) {
+        const selected = activeQuestions.selectedOptions.includes(activeQuestions.highlightedOption)
+          ? activeQuestions.selectedOptions.filter((option) => option !== activeQuestions.highlightedOption)
+          : [...activeQuestions.selectedOptions, activeQuestions.highlightedOption];
+        setQuestionsState({ ...activeQuestions, selectedOptions: selected });
+        return;
+      }
+      if (key.name === "enter") {
+        submitCurrentQuestion();
+        return;
+      }
+      return;
+    }
+
     if (systemEditorOpen()) {
       if (key.name === "escape") {
         closeSystemPromptEditor();
@@ -1319,7 +1460,19 @@ function App() {
               </Show>
               <For each={chat()}>
                 {(line) =>
-                  line.role === "user" ? (
+                  line.role === "tool" ? (
+                    <box
+                      border
+                      borderStyle="rounded"
+                      borderColor="#EBCB8B"
+                      padding={1}
+                      flexDirection="column"
+                      gap={1}
+                    >
+                      <text fg="#EBCB8B">Questions · Antworten</text>
+                      <text fg="#ECEFF4" selectable>{line.content}</text>
+                    </box>
+                  ) : line.role === "user" ? (
                     <box
                       border
                       borderStyle="rounded"
