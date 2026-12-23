@@ -27,7 +27,7 @@ export const QUESTIONS_TOOL: OllamaToolDefinition = {
   function: {
     name: "questions",
     description:
-      "Ask the user structured, interactive questions about their project. Use this when an important project decision, requirement, preference, or constraint is unclear and the answer changes the plan. Ask 1 to 5 concise questions in one call. Give 2 to 5 concrete options per question, each with a short description. Set multiple=true only when several options may be selected. Do not ask about information already provided.",
+      "Ask the user structured, interactive questions about their project. Use this when an important project decision, requirement, preference, or constraint is unclear and the answer changes the plan. Ask 1 to 5 concise questions in one call. Give 2 to 5 concrete options per question, each with a short description. For every question, explicitly set multiple to true or false. Set multiple=true when several options can be valid at the same time (for example, desired features, platforms, or kinds of content); set multiple=false when the user should choose exactly one alternative. Do not use multiple choice just because several options are listed. Do not ask about information already provided.",
     parameters: {
       type: "object",
       required: ["questions"],
@@ -39,7 +39,7 @@ export const QUESTIONS_TOOL: OllamaToolDefinition = {
           description: "The questions to ask the user, in the order they should be answered.",
           items: {
             type: "object",
-            required: ["question", "options"],
+            required: ["question", "options", "multiple"],
             properties: {
               header: {
                 type: "string",
@@ -51,7 +51,7 @@ export const QUESTIONS_TOOL: OllamaToolDefinition = {
               },
               multiple: {
                 type: "boolean",
-                description: "Whether the user may select more than one option.",
+                description: "Required decision for this question: true if the user may select multiple options that can apply simultaneously; false if exactly one option must be chosen.",
               },
               options: {
                 type: "array",
