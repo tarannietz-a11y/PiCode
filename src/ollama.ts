@@ -1,3 +1,6 @@
+import { readFile } from "node:fs/promises";
+import { freemem, totalmem } from "node:os";
+
 export interface OllamaToolCall {
   function: {
     name: string;
@@ -24,10 +27,22 @@ export interface OllamaMessage {
 interface OllamaTag {
   name?: string;
   model?: string;
+  size?: number;
 }
 
 interface TagsResponse {
   models?: OllamaTag[];
+}
+
+interface RunningOllamaModel {
+  name?: string;
+  model?: string;
+  size?: number;
+  size_vram?: number;
+}
+
+interface RunningModelsResponse {
+  models?: RunningOllamaModel[];
 }
 
 type ThinkValue = boolean | string;
@@ -37,6 +52,172 @@ interface ShowResponse {
   thinking?: {
     values?: ThinkValue[];
     default?: ThinkValue;
+  };
+  model_info?: Record<string, unknown>;
+  details?: {
+    parameter_size?: string;
+    quantization_level?: string;
+  };
+}
+
+export interface ModelContextInfo {
+  modelMaxContextLength: number | null;
+  safeContextLength: number;
+  availableMemoryBytes: number;
+  totalMemoryBytes: number;
+  estimatedKvBytesPerToken: number;
+  estimatedModelReservationBytes: number;
+  estimatedCacheBytesAtLimit: number;
+  modelAlreadyLoaded: boolean;
+  usedConservativeKvEstimate: boolean;
+}
+
+const MIB = 1024 * 1024;
+const GIB = 1024 * MIB;
+const KV_CACHE_SAFETY_FACTOR = 1.25;
+const UNKNOWN_MODEL_CONTEXT_LIMIT = 4096;
+const UNKNOWN_KV_BYTES_PER_TOKEN = 256 * 1024;
+
+async function getSystemMemory(): Promise<{ availableBytes: number; totalBytes: number }> {
+  const totalBytes = totalmem();
+  try {
+    const meminfo = await readFile("/proc/meminfo", "utf8");
+    const availableMatch = meminfo.match(/^MemAvailable:\\s+(\\d+)\\s+kB$/m);
+    if (availableMatch) {
+      return {
+        availableBytes: Number(availableMatch[1]) * 1024,
+        totalBytes,
+      };
+    }
+  } catch {
+    // Non-Linux fallback: use the free-memory value exposed by the OS.
+  }
+  return { availableBytes: freemem(), totalBytes };
+}
+
+function numericModelInfo(info: Record<string, unknown>, key: string): number | null {
+  const value = info[key];
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null;
+}
+
+function readModelContextLength(info: Record<string, unknown>, architecture: string): number | null {
+  const direct = architecture ? numericModelInfo(info, architecture + ".context_length") : null;
+  if (direct) return Math.floor(direct);
+  const anyContext = Object.entries(info).find(
+    ([key, value]) => key.endsWith(".context_length") && typeof value === "number" && value > 0,
+  );
+  return anyContext ? Math.floor(anyContext[1] as number) : null;
+}
+
+function estimateKvBytesPerToken(info: Record<string, unknown>, architecture: string): number | null {
+  const prefix = architecture + ".";
+  const layers = numericModelInfo(info, prefix + "block_count");
+  const kvHeads = numericModelInfo(info, prefix + "attention.head_count_kv");
+  const heads = numericModelInfo(info, prefix + "attention.head_count");
+  const embeddingLength = numericModelInfo(info, prefix + "embedding_length");
+  const fallbackHeadDimension = numericModelInfo(info, prefix + "rope.dimension_count");
+  const keyLength = numericModelInfo(info, prefix + "attention.key_length");
+  const valueLength = numericModelInfo(info, prefix + "attention.value_length");
+  const headDimension = keyLength ?? fallbackHeadDimension ?? (
+    embeddingLength && heads ? embeddingLength / heads : null
+  );
+  const actualValueLength = valueLength ?? headDimension;
+
+  if (!layers || !kvHeads || !headDimension || !actualValueLength) return null;
+
+  // Ollama defaults to an FP16 KV cache: two bytes per K/V element.
+  const bytes = layers * kvHeads * (headDimension + actualValueLength) * 2;
+  return Number.isFinite(bytes) && bytes > 0 ? Math.ceil(bytes) : null;
+}
+
+export async function getModelContextInfo(
+  baseUrl: string,
+  model: string,
+): Promise<ModelContextInfo> {
+  const [showResponse, tagsResponse, runningResponse, memory] = await Promise.all([
+    fetch(baseUrl + "/api/show", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({ model, verbose: true }),
+    }),
+    fetch(baseUrl + "/api/tags").catch(() => null),
+    fetch(baseUrl + "/api/ps").catch(() => null),
+    getSystemMemory(),
+  ]);
+
+  if (!showResponse.ok) {
+    const details = await showResponse.text().catch(() => "");
+    throw new Error(
+      "Ollama konnte Modellinformationen nicht laden (HTTP " +
+        showResponse.status +
+        (details ? ": " + details : "") +
+        ").",
+    );
+  }
+
+  const showData = (await showResponse.json()) as ShowResponse;
+  const modelInfo = showData.model_info ?? {};
+  const architecture =
+    typeof modelInfo["general.architecture"] === "string"
+      ? modelInfo["general.architecture"]
+      : "";
+  const modelMaxContextLength = readModelContextLength(modelInfo, architecture);
+
+  const tagsData = tagsResponse?.ok
+    ? ((await tagsResponse.json()) as TagsResponse)
+    : null;
+  const installedModel = (tagsData?.models ?? []).find(
+    (entry) => entry.name === model || entry.model === model,
+  );
+
+  const runningData = runningResponse?.ok
+    ? ((await runningResponse.json()) as RunningModelsResponse)
+    : null;
+  const runningModel = (runningData?.models ?? []).find(
+    (entry) => entry.name === model || entry.model === model,
+  );
+  const modelAlreadyLoaded = Boolean(runningModel);
+
+  // If weights are not loaded, reserve their on-disk size plus a modest runtime margin.
+  // If they are loaded, MemAvailable already reflects the memory currently in use.
+  const modelSize = runningModel?.size ?? installedModel?.size ?? 0;
+  const estimatedModelReservationBytes = modelAlreadyLoaded
+    ? 0
+    : Math.ceil(modelSize * 1.15);
+
+  const systemReserveBytes = Math.max(GIB, Math.ceil(memory.totalBytes * 0.18));
+  const memoryBudgetBytes = Math.max(
+    0,
+    memory.availableBytes - systemReserveBytes - estimatedModelReservationBytes,
+  );
+
+  const metadataKvEstimate = architecture
+    ? estimateKvBytesPerToken(modelInfo, architecture)
+    : null;
+  const usedConservativeKvEstimate = metadataKvEstimate === null;
+  const estimatedKvBytesPerToken = metadataKvEstimate ?? UNKNOWN_KV_BYTES_PER_TOKEN;
+
+  const modelLimit = modelMaxContextLength ?? UNKNOWN_MODEL_CONTEXT_LIMIT;
+  const memoryLimit = Math.floor(
+    memoryBudgetBytes / (estimatedKvBytesPerToken * KV_CACHE_SAFETY_FACTOR),
+  );
+  const safeContextLength = Math.max(
+    0,
+    Math.min(modelLimit, Math.floor(memoryLimit / 1024) * 1024),
+  );
+
+  return {
+    modelMaxContextLength,
+    safeContextLength,
+    availableMemoryBytes: memory.availableBytes,
+    totalMemoryBytes: memory.totalBytes,
+    estimatedKvBytesPerToken,
+    estimatedModelReservationBytes,
+    estimatedCacheBytesAtLimit: Math.ceil(
+      safeContextLength * estimatedKvBytesPerToken * KV_CACHE_SAFETY_FACTOR,
+    ),
+    modelAlreadyLoaded,
+    usedConservativeKvEstimate,
   };
 }
 
