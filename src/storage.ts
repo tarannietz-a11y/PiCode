@@ -5,8 +5,9 @@ import type { ChatMetrics, OllamaMessage } from "./ollama";
 
 export interface ChatLine {
   id: string;
-  role: "user" | "assistant";
+  role: "user" | "assistant" | "tool";
   content: string;
+  toolName?: string;
   conversationStartIndex?: number;
   model?: string;
   metrics?: ChatMetrics;
