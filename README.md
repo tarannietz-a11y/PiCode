@@ -26,6 +26,14 @@ For development with automatic restarts:
 bun run dev
 ```
 
+To automatically fast-forward from the configured GitHub upstream branch while developing, open a **second terminal** in the repository and run:
+
+```bash
+bun run sync
+```
+
+The sync watcher checks every 15 seconds by default. Change the interval with `PICODE_SYNC_INTERVAL=30 bun run sync`. It only updates when the working tree is clean and the remote can be applied as a fast-forward; local edits and divergent commits are never reset or overwritten. Stop it with Ctrl+C. Run this only for a repository and code you trust, because pulled source changes are then executed by the development watcher.
+
 Type-check the project:
 
 ```bash
