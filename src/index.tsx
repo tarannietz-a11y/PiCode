@@ -1063,7 +1063,7 @@ function App() {
           id: crypto.randomUUID(),
           role: "assistant" as const,
           content:
-            "Befehle:\n/chats  Gespeicherte Chats öffnen\n/new [TITEL]  Neuen Chat erstellen\n/context [TOKENS]  Kontextgröße einstellen\n/system  System-Prompt bearbeiten\n/system reset  Standard-Prompt laden\n/compact  Älteren Verlauf komprimieren\n/models  Modelle anzeigen und auswählen\n/model NAME  Modell direkt auswählen\n/clear  Aktuellen Chat leeren\n/help  Hilfe anzeigen\n/exit  PiCode beenden",
+            "Befehle:\n/chats  Gespeicherte Chats öffnen\n/new [TITEL]  Neuen Chat erstellen\n/context [TOKENS]  Kontextgröße einstellen\n/system  System-Prompt bearbeiten\n/system reset  Standard-Prompt laden\n/compact  Älteren Verlauf komprimieren\n/models  Modelle anzeigen und auswählen\n/model NAME  Modell direkt auswählen\n/clear  Aktuellen Chat leeren\n/help  Hilfe anzeigen\n/exit  PiCode beenden\n\nTools:\nquestions  Interaktive Projektfragen",
         },
       ];
       setChat(helpChat);
