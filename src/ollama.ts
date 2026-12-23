@@ -1,6 +1,24 @@
+export interface OllamaToolCall {
+  function: {
+    name: string;
+    arguments: Record<string, unknown>;
+  };
+}
+
+export interface OllamaToolDefinition {
+  type: "function";
+  function: {
+    name: string;
+    description: string;
+    parameters: Record<string, unknown>;
+  };
+}
+
 export interface OllamaMessage {
-  role: "system" | "user" | "assistant";
+  role: "system" | "user" | "assistant" | "tool";
   content: string;
+  tool_name?: string;
+  tool_calls?: OllamaToolCall[];
 }
 
 interface OllamaTag {
@@ -78,6 +96,7 @@ interface ChatChunk {
     role?: string;
     content?: string;
     thinking?: string;
+    tool_calls?: OllamaToolCall[];
   };
   done?: boolean;
   error?: string;
@@ -106,6 +125,7 @@ export interface StreamChatResult {
   answer: string;
   thinkingMode: ThinkingMode;
   metrics: ChatMetrics;
+  toolCalls: OllamaToolCall[];
 }
 
 export async function listModels(baseUrl: string): Promise<string[]> {
@@ -161,6 +181,7 @@ export interface StreamChatOptions {
   onToken: (token: string) => void;
   onThinking: (token: string) => void;
   onThinkingMode: (mode: ThinkingMode) => void;
+  tools?: OllamaToolDefinition[];
   signal?: AbortSignal;
 }
 
@@ -180,6 +201,7 @@ export async function streamChat(options: StreamChatOptions): Promise<StreamChat
       model: options.model,
       messages: options.messages,
       stream: true,
+      ...(options.tools?.length ? { tools: options.tools } : {}),
       ...(thinkingConfig.value !== undefined ? { think: thinkingConfig.value } : {}),
       keep_alive: "2m",
       options: {
@@ -204,6 +226,7 @@ export async function streamChat(options: StreamChatOptions): Promise<StreamChat
   let buffer = "";
   let answer = "";
   let thinking = "";
+  let toolCalls: OllamaToolCall[] = [];
   let completionTokens: number | null = null;
   let loadDuration: number | null = null;
   let evalDuration: number | null = null;
@@ -229,6 +252,10 @@ export async function streamChat(options: StreamChatOptions): Promise<StreamChat
       loadDuration = typeof chunk.load_duration === "number" ? chunk.load_duration : null;
       evalDuration = typeof chunk.eval_duration === "number" ? chunk.eval_duration : null;
       totalDuration = typeof chunk.total_duration === "number" ? chunk.total_duration : null;
+    }
+
+    if (chunk.message?.tool_calls?.length) {
+      toolCalls = chunk.message.tool_calls;
     }
 
     const thinkingToken = chunk.message?.thinking ?? "";
@@ -281,6 +308,7 @@ export async function streamChat(options: StreamChatOptions): Promise<StreamChat
   return {
     answer,
     thinkingMode: thinkingConfig.mode,
+    toolCalls,
     metrics: {
       loadDurationSeconds,
       generationDurationSeconds,
