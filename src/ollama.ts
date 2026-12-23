@@ -72,8 +72,7 @@ export interface ModelContextInfo {
   usedConservativeKvEstimate: boolean;
 }
 
-const MIB = 1024 * 1024;
-const GIB = 1024 * MIB;
+const GIB = 1024 * 1024 * 1024;
 const KV_CACHE_SAFETY_FACTOR = 1.25;
 const UNKNOWN_MODEL_CONTEXT_LIMIT = 4096;
 const UNKNOWN_KV_BYTES_PER_TOKEN = 256 * 1024;
@@ -82,7 +81,7 @@ async function getSystemMemory(): Promise<{ availableBytes: number; totalBytes: 
   const totalBytes = totalmem();
   try {
     const meminfo = await readFile("/proc/meminfo", "utf8");
-    const availableMatch = meminfo.match(/^MemAvailable:\\s+(\\d+)\\s+kB$/m);
+    const availableMatch = meminfo.match(/^MemAvailable:\s+(\d+)\s+kB$/m);
     if (availableMatch) {
       return {
         availableBytes: Number(availableMatch[1]) * 1024,
