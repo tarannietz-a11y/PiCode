@@ -1592,29 +1592,67 @@ function App() {
                         gap={1}
                       >
                         <text fg="#88C0D0">Kontextgröße · {selectedModel() || "Kein Modell"}</text>
-                        <select
-                          focused
-                          width="100%"
-                          height={Math.max(4, Math.min(8, terminal().height - 13))}
-                          options={[...new Set([...CONTEXT_PRESETS, currentContextLength()])]
-                            .sort((a, b) => a - b)
-                            .map((value) => ({
+                        <Show when={currentContextInfo()} fallback={
+                          <text fg="#EBCB8B">Modell- und RAM-Grenze werden ermittelt …</text>
+                        }>
+                          {(info) => (
+                            <box flexDirection="column" gap={0}>
+                              <text fg="#AAB4C5">
+                                Modellmaximum: {info().modelMaxContextLength
+                                  ? info().modelMaxContextLength.toLocaleString("de-DE") + " Tokens"
+                                  : "unbekannt · konservativer Fallback aktiv"}
+                              </text>
+                              <text fg="#AAB4C5">
+                                RAM aktuell verfügbar: {(info().availableMemoryBytes / (1024 * 1024 * 1024)).toFixed(1)} / {(info().totalMemoryBytes / (1024 * 1024 * 1024)).toFixed(1)} GiB
+                              </text>
+                              <text fg="#AAB4C5">
+                                {info().modelAlreadyLoaded
+                                  ? "Modell bereits geladen · Speicher ist in der RAM-Messung enthalten"
+                                  : "Geschätzter zusätzlicher Modellbedarf: " + (info().estimatedModelReservationBytes / (1024 * 1024 * 1024)).toFixed(1) + " GiB"}
+                              </text>
+                              <text fg="#A3BE8C">
+                                RAM-/Modelllimit: {info().safeContextLength.toLocaleString("de-DE")} Tokens
+                              </text>
+                              <text fg="#AAB4C5">
+                                Geschätzter KV-Cache bei diesem Limit: {(info().estimatedCacheBytesAtLimit / (1024 * 1024 * 1024)).toFixed(2)} GiB
+                              </text>
+                              <Show when={info().usedConservativeKvEstimate}>
+                                <text fg="#EBCB8B">
+                                  Architekturwerte fehlen · konservative Speicher-Schätzung aktiv.
+                                </text>
+                              </Show>
+                            </box>
+                          )}
+                        </Show>
+                        <Show when={contextChoices().length > 0} fallback={
+                          <text fg="#BF616A">
+                            Nicht genug freier RAM für einen sicheren Kontext ab 1.024 Tokens. Schließe Programme oder entlade ein anderes Modell.
+                          </text>
+                        }>
+                          <select
+                            focused
+                            width="100%"
+                            height={Math.max(4, Math.min(8, terminal().height - 19))}
+                            options={contextChoices().map((value) => ({
                               name: value.toLocaleString("de-DE") + " Tokens",
                               description:
                                 value === currentContextLength()
                                   ? "Aktuell eingestellt"
-                                  : "Wird für dieses Modell gespeichert",
+                                  : value === currentContextInfo()?.safeContextLength
+                                    ? "Höchster geschätzter sicherer Wert"
+                                    : "Innerhalb der Modell-/RAM-Grenze",
                               value: String(value),
                             }))}
-                          onSelect={(_index, option) => {
-                            const value = Number(option?.value);
-                            if (Number.isInteger(value)) setModelContextLength(value);
-                          }}
-                          showDescription={true}
-                          wrapSelection
-                        />
+                            onSelect={(_index, option) => {
+                              const value = Number(option?.value);
+                              if (Number.isInteger(value)) setModelContextLength(value);
+                            }}
+                            showDescription={true}
+                            wrapSelection
+                          />
+                        </Show>
                         <text fg="#AAB4C5">
-                          Aktuell: {currentContextLength().toLocaleString("de-DE")} Tokens · Esc schließen
+                          Aktuell: {Math.max(0, currentContextLength()).toLocaleString("de-DE")} Tokens · Werte oberhalb des Limits werden nicht angeboten.
                         </text>
                       </box>
                     }
