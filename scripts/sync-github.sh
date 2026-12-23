@@ -43,7 +43,7 @@ while true; do
   elif git merge-base --is-ancestor HEAD "$UPSTREAM"; then
     if [[ -n "$(git status --porcelain)" ]]; then
       notice "Update available, but the working tree is not clean. Local changes were left untouched."
-    elif git merge --ff-only "$UPSTREAM" --quiet; then
+    elif git merge --quiet --ff-only "$UPSTREAM"; then
       printf '[%s] Updated to %s. Bun --watch should restart PiCode when source files change.\n' \
         "$(date '+%Y-%m-%d %H:%M:%S')" "$(git rev-parse --short HEAD)"
       last_notice=""
