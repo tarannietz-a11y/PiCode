@@ -292,6 +292,8 @@ function App() {
   }
 
   function runPendingCommand() {
+    // A queued slash command must never replace an active tool dialog or editor.
+    if (busy() || questionsState() !== null || systemEditorOpen()) return;
     const command = pendingCommand();
     if (!command) return;
     setPendingCommand(null);
@@ -633,7 +635,23 @@ function App() {
     resolve?.(result);
   }
 
-  function submitCurrentQuestion(customAnswer?: string) {
+  function toggleQuestionOption(optionIndex: number) {
+    const state = questionsState();
+    if (!state) return;
+    const question = state.request.questions[state.questionIndex];
+    if (!question || !question.multiple) return;
+    const selectedOptions = state.selectedOptions.includes(optionIndex)
+      ? state.selectedOptions.filter((selected) => selected !== optionIndex)
+      : [...state.selectedOptions, optionIndex];
+    setQuestionsState({
+      ...state,
+      highlightedOption: optionIndex,
+      selectedOptions,
+    });
+    setError("");
+  }
+
+  function submitCurrentQuestion(customAnswer?: string, selectedOptionOverride?: number) {
     const state = questionsState();
     if (!state) return;
     const question = state.request.questions[state.questionIndex];
@@ -643,7 +661,7 @@ function App() {
       customAnswer === undefined
         ? question.multiple
           ? state.selectedOptions
-          : [state.highlightedOption]
+          : [selectedOptionOverride ?? state.highlightedOption]
         : state.selectedOptions;
     const selectedOptions = selectedIndices
       .filter((optionIndex) => optionIndex >= 0 && optionIndex < question.options.length)
@@ -819,7 +837,6 @@ function App() {
   useKeyboard((key) => {
     const activeQuestions = questionsState();
     if (activeQuestions) {
-      const question = activeQuestions.request.questions[activeQuestions.questionIndex];
       if (key.name === "escape") {
         finishQuestions(true);
         setError("");
@@ -831,32 +848,12 @@ function App() {
         }
         return;
       }
-      if (key.name === "up" || key.name === "down") {
-        const optionCount = question?.options.length ?? 1;
-        const direction = key.name === "down" ? 1 : -1;
-        setQuestionsState({
-          ...activeQuestions,
-          highlightedOption:
-            (activeQuestions.highlightedOption + direction + optionCount) % optionCount,
-        });
-        return;
-      }
       if (key.name === "o") {
         setQuestionsState({ ...activeQuestions, customMode: true, customAnswer: "" });
         setError("");
-        return;
       }
-      if (key.name === "space" && question?.multiple) {
-        const selected = activeQuestions.selectedOptions.includes(activeQuestions.highlightedOption)
-          ? activeQuestions.selectedOptions.filter((option) => option !== activeQuestions.highlightedOption)
-          : [...activeQuestions.selectedOptions, activeQuestions.highlightedOption];
-        setQuestionsState({ ...activeQuestions, selectedOptions: selected });
-        return;
-      }
-      if (key.name === "enter") {
-        submitCurrentQuestion();
-        return;
-      }
+      // The focused OpenTUI select owns arrow/Enter navigation so a queued
+      // slash command or the composer cannot consume question-selection keys.
       return;
     }
 
@@ -1958,35 +1955,59 @@ function App() {
                     </box>
                   }
                 >
-                  <For each={questionsState()!.request.questions[questionsState()!.questionIndex]!.options}>
-                    {(option, optionIndex) => {
-                      const current = questionsState()!;
-                      const selected = current.selectedOptions.includes(optionIndex());
-                      const highlighted = current.highlightedOption === optionIndex();
-                      const question = current.request.questions[current.questionIndex]!;
-                      return (
-                        <box
-                          flexDirection="column"
-                          paddingX={1}
-                          backgroundColor={highlighted ? "#26384B" : undefined}
-                        >
-                          <text fg={highlighted ? "#88C0D0" : selected ? "#A3BE8C" : "#ECEFF4"}>
-                            {(highlighted ? "› " : "  ") +
-                              (question.multiple ? (selected ? "[x] " : "[ ] ") : "") +
-                              option.label}
-                          </text>
-                          <text fg="#AAB4C5">   {option.description}</text>
-                        </box>
-                      );
+                  <select
+                    focused
+                    width="100%"
+                    height={Math.max(4, Math.min(9, terminal().height - 18))}
+                    options={[
+                      ...questionsState()!.request.questions[questionsState()!.questionIndex]!.options.map((option, index) => {
+                        const currentQuestion = questionsState()!.request.questions[questionsState()!.questionIndex]!;
+                        const selected = questionsState()!.selectedOptions.includes(index);
+                        return {
+                          name: currentQuestion.multiple
+                            ? (selected ? "[x] " : "[ ] ") + option.label
+                            : option.label,
+                          description: option.description,
+                          value: String(index),
+                        };
+                      }),
+                      ...(questionsState()!.request.questions[questionsState()!.questionIndex]!.multiple
+                        ? [{
+                            name: "✓ Auswahl übernehmen",
+                            description: "Bestätigt alle markierten Optionen.",
+                            value: "__confirm__",
+                          }]
+                        : []),
+                    ]}
+                    onSelect={(_index, option) => {
+                      const value = String(option?.value ?? "");
+                      const active = questionsState();
+                      if (!active) return;
+                      const question = active.request.questions[active.questionIndex]!;
+                      if (value === "__confirm__") {
+                        submitCurrentQuestion();
+                        return;
+                      }
+                      const optionIndex = Number(value);
+                      if (!Number.isInteger(optionIndex) || optionIndex < 0 || optionIndex >= question.options.length) {
+                        return;
+                      }
+                      if (question.multiple) {
+                        toggleQuestionOption(optionIndex);
+                      } else {
+                        submitCurrentQuestion(undefined, optionIndex);
+                      }
                     }}
-                  </For>
+                    showDescription={true}
+                    wrapSelection
+                  />
                 </Show>
                 <text fg="#AAB4C5">
                   {questionsState()!.customMode
                     ? "Enter übernehmen · Esc abbrechen"
                     : questionsState()!.request.questions[questionsState()!.questionIndex]!.multiple
-                      ? "↑/↓ bewegen · Leertaste auswählen · Enter bestätigen · O eigene Antwort"
-                      : "↑/↓ auswählen · Enter bestätigen · O eigene Antwort"}
+                      ? "↑/↓ bewegen · Enter markieren · Auswahl übernehmen · O eigene Antwort"
+                      : "↑/↓ bewegen · Enter auswählen · O eigene Antwort"}
                 </text>
               </box>
             </Show>
