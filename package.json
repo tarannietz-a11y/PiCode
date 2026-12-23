@@ -11,6 +11,7 @@
   "scripts": {
     "start": "bun run src/index.tsx",
     "dev": "bun --watch src/index.tsx",
+    "sync": "bash scripts/sync-github.sh",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
