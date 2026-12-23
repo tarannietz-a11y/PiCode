@@ -137,7 +137,7 @@ export async function getModelContextInfo(
     fetch(baseUrl + "/api/show", {
       method: "POST",
       headers: { "Content-Type": "application/json", Accept: "application/json" },
-      body: JSON.stringify({ model, verbose: true }),
+      body: JSON.stringify({ model }),
     }),
     fetch(baseUrl + "/api/tags").catch(() => null),
     fetch(baseUrl + "/api/ps").catch(() => null),
@@ -182,7 +182,9 @@ export async function getModelContextInfo(
   const modelSize = runningModel?.size ?? installedModel?.size ?? 0;
   const estimatedModelReservationBytes = modelAlreadyLoaded
     ? 0
-    : Math.ceil(modelSize * 1.15);
+    : modelSize > 0
+      ? Math.ceil(modelSize * 1.15)
+      : Math.max(2 * GIB, Math.ceil(memory.totalBytes * 0.25));
 
   const systemReserveBytes = Math.max(GIB, Math.ceil(memory.totalBytes * 0.18));
   const memoryBudgetBytes = Math.max(
