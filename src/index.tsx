@@ -1186,55 +1186,152 @@ function App() {
     lastInterruptEscapeAt = 0;
 
     try {
-      const result = await streamChat({
-        baseUrl: OLLAMA_URL,
-        model: requestModel,
-        messages: requestMessages,
-        contextLength: currentContextLength(),
-        signal: requestController.signal,
-        onToken: (token) => {
-          setChat((previous) =>
-            previous.map((line) =>
-              line.id === assistantId ? { ...line, content: line.content + token } : line,
-            ),
-          );
-        },
-        onThinking: (token) => {
-          setChat((previous) =>
-            previous.map((line) =>
-              line.id === assistantId
-                ? { ...line, thinking: (line.thinking ?? "") + token }
-                : line,
-            ),
-          );
-        },
-        onThinkingMode: (mode) => {
-          setChat((previous) =>
-            previous.map((line) =>
-              line.id === assistantId ? { ...line, thinkingMode: mode } : line,
-            ),
-          );
-        },
-      });
+      let workingConversation = requestMessages.slice();
+      let activeAssistantId = assistantId;
+      let finalResult: Awaited<ReturnType<typeof streamChat>> | null = null;
+      let toolRounds = 0;
 
-      const completedConversation = [
-        ...requestMessages,
-        { role: "assistant" as const, content: result.answer },
-      ];
+      while (true) {
+        const result = await streamChat({
+          baseUrl: OLLAMA_URL,
+          model: requestModel,
+          messages: workingConversation,
+          contextLength: currentContextLength(),
+          tools: toolRounds < 3 ? [QUESTIONS_TOOL] : undefined,
+          signal: requestController.signal,
+          onToken: (token) => {
+            setChat((previous) =>
+              previous.map((line) =>
+                line.id === activeAssistantId ? { ...line, content: line.content + token } : line,
+              ),
+            );
+          },
+          onThinking: (token) => {
+            setChat((previous) =>
+              previous.map((line) =>
+                line.id === activeAssistantId
+                  ? { ...line, thinking: (line.thinking ?? "") + token }
+                  : line,
+              ),
+            );
+          },
+          onThinkingMode: (mode) => {
+            setChat((previous) =>
+              previous.map((line) =>
+                line.id === activeAssistantId ? { ...line, thinkingMode: mode } : line,
+              ),
+            );
+          },
+        });
+
+        if (result.toolCalls.length > 0) {
+          workingConversation.push({
+            role: "assistant",
+            content: result.answer,
+            tool_calls: result.toolCalls,
+          });
+          setConversation(workingConversation);
+
+          const toolCallChat = chat().map((line) =>
+            line.id === activeAssistantId
+              ? {
+                  ...line,
+                  content: result.answer || "Ich brauche kurz deine Einschätzung zu ein paar Projektentscheidungen.",
+                  metrics: result.metrics,
+                }
+              : line,
+          );
+          setChat(toolCallChat);
+          updateActiveSession(toolCallChat, workingConversation);
+
+          for (const toolCall of result.toolCalls) {
+            const toolName = toolCall.function.name;
+            if (toolName === "questions") {
+              const questions = parseQuestionsArguments(toolCall.function.arguments);
+              if (!questions) {
+                workingConversation.push({
+                  role: "tool",
+                  tool_name: toolName,
+                  content: JSON.stringify({
+                    error: "Ungültiges Fragenformat. Erwarte 1–5 Fragen mit jeweils 2–5 beschrifteten Optionen.",
+                  }),
+                });
+                setChat((previous) => [
+                  ...previous,
+                  {
+                    id: crypto.randomUUID(),
+                    role: "tool",
+                    toolName,
+                    content: "Ungültige Fragen vom Modell. Bitte erneut versuchen.",
+                  },
+                ]);
+                continue;
+              }
+
+              const answers = await requestQuestionAnswers(questions);
+              workingConversation.push({
+                role: "tool",
+                tool_name: toolName,
+                content: answers.toolResult,
+              });
+              setChat((previous) => [
+                ...previous,
+                {
+                  id: crypto.randomUUID(),
+                  role: "tool",
+                  toolName,
+                  content: answers.display,
+                },
+              ]);
+            } else {
+              workingConversation.push({
+                role: "tool",
+                tool_name: toolName,
+                content: JSON.stringify({ error: "Unbekanntes Tool." }),
+              });
+            }
+          }
+
+          setConversation(workingConversation);
+          updateActiveSession(chat(), workingConversation);
+          toolRounds += 1;
+          activeAssistantId = crypto.randomUUID();
+          setStreamingAssistantId(activeAssistantId);
+          setChat((previous) => [
+            ...previous,
+            {
+              id: activeAssistantId,
+              role: "assistant",
+              content: "",
+              model: requestModel,
+              thinking: "",
+            },
+          ]);
+          updateActiveSession(chat(), workingConversation);
+          continue;
+        }
+
+        finalResult = result;
+        workingConversation.push({ role: "assistant", content: result.answer });
+        break;
+      }
+
+      if (!finalResult) throw new Error("Das Modell hat keinen abschließenden Antworttext geliefert.");
+
       const completedChat = chat().map((line) =>
-        line.id === assistantId ? { ...line, metrics: result.metrics } : line,
+        line.id === activeAssistantId ? { ...line, metrics: finalResult!.metrics } : line,
       );
-      setConversation(completedConversation);
+      setConversation(workingConversation);
       setChat(completedChat);
-      updateActiveSession(completedChat, completedConversation);
+      updateActiveSession(completedChat, workingConversation);
       setStatus(`Bereit · ${requestModel}`);
       startBackgroundCompaction(
-        completedConversation,
+        workingConversation,
         completedChat,
         requestModel,
         currentContextLength(),
       );
-      if (!result.answer) {
+      if (!finalResult.answer) {
         setError("Das Modell hat keinen Antworttext zurückgegeben.");
       }
     } catch (cause) {
@@ -1316,7 +1413,7 @@ function App() {
           </box>
 
           <Show
-            when={systemEditorOpen()}
+            when={systemEditorOpen() || questionsState() !== null}
             fallback={
               <Show
                 when={!modelPickerOpen() && !chatPickerOpen() && !contextPickerOpen()}
@@ -1585,16 +1682,17 @@ function App() {
               </Show>
             }
           >
-            <box
-              border
-              borderStyle="rounded"
-              borderColor="#5E81AC"
-              padding={1}
-              flexGrow={1}
-              flexDirection="column"
-              gap={1}
-            >
-              <text fg="#88C0D0">System-Prompt bearbeiten · {currentSessionTitle()}</text>
+            <Show when={questionsState() !== null} fallback={
+              <box
+                border
+                borderStyle="rounded"
+                borderColor="#5E81AC"
+                padding={1}
+                flexGrow={1}
+                flexDirection="column"
+                gap={1}
+              >
+                <text fg="#88C0D0">System-Prompt bearbeiten · {currentSessionTitle()}</text>
               <text fg="#AAB4C5">
                 Gilt nur für diesen Chat. Mehrzeilige Eingabe · Ctrl+S speichern · Esc verwerfen
               </text>
@@ -1620,10 +1718,79 @@ function App() {
               <text fg="#AAB4C5">
                 {systemPromptDraft().length.toLocaleString("de-DE")} Zeichen · Ctrl+S speichern · Esc abbrechen
               </text>
-            </box>
+              </box>
+            }>
+              <box
+                border
+                borderStyle="rounded"
+                borderColor="#EBCB8B"
+                padding={1}
+                flexGrow={1}
+                flexDirection="column"
+                gap={1}
+              >
+                <text fg="#EBCB8B">
+                  Questions · {questionsState()!.questionIndex + 1} / {questionsState()!.request.questions.length}
+                </text>
+                <text fg="#88C0D0">
+                  {questionsState()!.request.questions[questionsState()!.questionIndex]!.header}
+                </text>
+                <text fg="#ECEFF4">
+                  {questionsState()!.request.questions[questionsState()!.questionIndex]!.question}
+                </text>
+                <Show
+                  when={!questionsState()!.customMode}
+                  fallback={
+                    <box flexDirection="column" gap={1}>
+                      <text fg="#AAB4C5">Eigene Antwort eingeben</text>
+                      <input
+                        focused
+                        value={questionsState()!.customAnswer}
+                        placeholder="Deine Antwort …"
+                        onInput={(value) =>
+                          setQuestionsState((current) =>
+                            current ? { ...current, customAnswer: value } : current,
+                          )
+                        }
+                        width="100%"
+                      />
+                    </box>
+                  }
+                >
+                  <For each={questionsState()!.request.questions[questionsState()!.questionIndex]!.options}>
+                    {(option, optionIndex) => {
+                      const current = questionsState()!;
+                      const selected = current.selectedOptions.includes(optionIndex());
+                      const highlighted = current.highlightedOption === optionIndex();
+                      const question = current.request.questions[current.questionIndex]!;
+                      return (
+                        <box
+                          flexDirection="column"
+                          paddingX={1}
+                          backgroundColor={highlighted ? "#26384B" : undefined}
+                        >
+                          <text fg={highlighted ? "#88C0D0" : selected ? "#A3BE8C" : "#ECEFF4"}>
+                            {(highlighted ? "› " : "  ") +
+                              (question.multiple ? (selected ? "[x] " : "[ ] ") : "") +
+                              option.label}
+                          </text>
+                          <text fg="#AAB4C5">   {option.description}</text>
+                        </box>
+                      );
+                    }}
+                  </For>
+                </Show>
+                <text fg="#AAB4C5">
+                  {questionsState()!.customMode
+                    ? "Enter übernehmen · Esc abbrechen"
+                    : questionsState()!.request.questions[questionsState()!.questionIndex]!.multiple
+                      ? "↑/↓ bewegen · Leertaste auswählen · Enter bestätigen · O eigene Antwort"
+                      : "↑/↓ auswählen · Enter bestätigen · O eigene Antwort"}
+                </text>
+              </box>
           </Show>
 
-          <Show when={commandMenuOpen()}>
+          <Show when={commandMenuOpen() && !questionsState()}>
             <box
               border
               borderStyle="rounded"
@@ -1661,7 +1828,7 @@ function App() {
           <Show when={!systemEditorOpen()}>
             <box border borderStyle="rounded" borderColor="#5E81AC" padding={1}>
               <input
-              focused={!modelPickerOpen() && !chatPickerOpen() && !contextPickerOpen()}
+              focused={!modelPickerOpen() && !chatPickerOpen() && !contextPickerOpen() && !questionsState()}
               value={draft()}
               placeholder={
                 editingPromptId()
@@ -1677,7 +1844,7 @@ function App() {
             </box>
           </Show>
 
-          <Show when={!systemEditorOpen() && editingPromptId()}>
+          <Show when={!systemEditorOpen() && !questionsState() && editingPromptId()}>
             <text fg="#EBCB8B">Prompt bearbeiten · ↑/↓ ältere oder neuere Prompts · Enter ersetzt den Verlauf ab hier · Esc abbrechen</text>
           </Show>
 
@@ -1692,9 +1859,11 @@ function App() {
                   : `● ${status()}`}
             </text>
             <text fg="#AAB4C5">
-              {systemEditorOpen()
-                ? "Ctrl+S speichern · Esc verwerfen"
-                : `/chats · /new · /system · /context · /compact · ${terminal().width}×${terminal().height}`}
+              {questionsState()
+                ? "Questions · ↑/↓ · Enter · Esc abbrechen"
+                : systemEditorOpen()
+                  ? "Ctrl+S speichern · Esc verwerfen"
+                  : `/chats · /new · /system · /context · /compact · ${terminal().width}×${terminal().height}`}
             </text>
           </box>
         </box>
