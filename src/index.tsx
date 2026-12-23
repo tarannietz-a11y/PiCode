@@ -190,6 +190,7 @@ function App() {
   const [streamingAssistantId, setStreamingAssistantId] = createSignal<string | null>(null);
   const [modelPickerOpen, setModelPickerOpen] = createSignal(false);
   const [commandIndex, setCommandIndex] = createSignal(0);
+  const [pendingCommand, setPendingCommand] = createSignal<string | null>(null);
   const [toast, setToast] = createSignal("");
   const [expandedThinkingIds, setExpandedThinkingIds] = createSignal<string[]>([]);
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
@@ -198,6 +199,7 @@ function App() {
   let lastInterruptEscapeAt = 0;
   let backgroundCompaction: BackgroundCompaction | null = null;
   let systemPromptTextarea: TextareaRenderable | undefined;
+  let composerTextarea: TextareaRenderable | undefined;
   let resolveQuestions: ((result: { toolResult: string; display: string }) => void) | null = null;
 
   const isTooSmall = () =>
@@ -221,11 +223,23 @@ function App() {
       .map((command, offset) => ({ command, index: start + offset }));
   });
 
-  const commandMenuOpen = () => commandMatches().length > 0 && !busy();
+  const commandMenuOpen = () => commandMatches().length > 0;
   const currentContextLength = () =>
     selectedModel() ? contextByModel()[selectedModel()] ?? CONTEXT_LENGTH : CONTEXT_LENGTH;
   const currentSessionTitle = () =>
     sessions().find((session) => session.id === activeSessionId())?.title ?? "Neuer Chat";
+
+  function setComposerDraft(value: string) {
+    setDraft(value);
+    composerTextarea?.setText(value);
+  }
+
+  function runPendingCommand() {
+    const command = pendingCommand();
+    if (!command) return;
+    setPendingCommand(null);
+    void handleSubmit(command);
+  }
 
   function persistSnapshot(
     nextSessions: ChatSession[] = sessions(),
@@ -476,7 +490,7 @@ function App() {
     setChatPickerOpen(false);
     setContextPickerOpen(false);
     setEditingPromptId(null);
-    setDraft("");
+    setComposerDraft("");
     setError("");
     setStatus("System-Prompt bearbeiten");
   }
@@ -804,7 +818,7 @@ function App() {
       setModelPickerOpen(false);
       setChatPickerOpen(false);
       setContextPickerOpen(false);
-      setDraft("/");
+      setComposerDraft("/");
       setCommandIndex(0);
       return;
     }
@@ -824,21 +838,21 @@ function App() {
     if (commandMenuOpen() && key.name === "tab") {
       const command = commandMatches()[commandIndex()];
       if (command) {
-        setDraft(command.name === "/model" ? "/model " : command.name);
+        setComposerDraft(command.name === "/model" ? "/model " : command.name);
         setCommandIndex(0);
       }
       return;
     }
 
     if (key.name === "escape" && commandMenuOpen()) {
-      setDraft("");
+      setComposerDraft("");
       setCommandIndex(0);
       return;
     }
 
     if (key.name === "escape" && editingPromptId()) {
       setEditingPromptId(null);
-      setDraft("");
+      setComposerDraft("");
       return;
     }
 
@@ -859,7 +873,7 @@ function App() {
       const target = prompts[currentIndex - 1];
       if (target) {
         setEditingPromptId(target.id);
-        setDraft(target.content);
+        setComposerDraft(target.content);
         setError("");
       }
       return;
@@ -873,10 +887,10 @@ function App() {
       const target = prompts[currentIndex + 1];
       if (target) {
         setEditingPromptId(target.id);
-        setDraft(target.content);
+        setComposerDraft(target.content);
       } else {
         setEditingPromptId(null);
-        setDraft("");
+        setComposerDraft("");
       }
       return;
     }
@@ -920,12 +934,12 @@ function App() {
 
   async function handleSubmit(rawValue: string) {
     let value = rawValue.trim();
-    if (!value || busy()) return;
+    if (!value) return;
 
     if (value === "/") {
       const selectedCommand = commandMatches()[commandIndex()];
       if (selectedCommand) {
-        setDraft(selectedCommand.name === "/model" ? "/model " : selectedCommand.name);
+        setComposerDraft(selectedCommand.name === "/model" ? "/model " : selectedCommand.name);
       }
       return;
     }
@@ -936,7 +950,21 @@ function App() {
       if (selectedCommand) value = selectedCommand.name;
     }
 
-    setDraft("");
+    if (busy()) {
+      if (value.startsWith("/")) {
+        if (pendingCommand()) {
+          setError("Es ist bereits ein Befehl vorgemerkt. Warte, bis die aktuelle Antwort abgeschlossen ist.");
+          return;
+        }
+        setPendingCommand(value);
+        setComposerDraft("");
+        setError("");
+        setStatus(`Befehl vorgemerkt: ${value} · wird nach der aktuellen Antwort ausgeführt`);
+      }
+      return;
+    }
+
+    setComposerDraft("");
 
     if (value === "/models") {
       await refreshModels();
@@ -945,7 +973,7 @@ function App() {
     }
 
     if (value === "/model") {
-      setDraft("/model ");
+      setComposerDraft("/model ");
       setError("Modellnamen ergänzen, zum Beispiel: /model qwen3:4b-instruct-2507-q4_K_M");
       return;
     }
@@ -1043,6 +1071,7 @@ function App() {
         setStatus("Compaction fehlgeschlagen");
       } finally {
         setBusy(false);
+        runPendingCommand();
       }
       return;
     }
@@ -1375,6 +1404,7 @@ function App() {
       lastInterruptEscapeAt = 0;
       setStreamingAssistantId(null);
       setBusy(false);
+      runPendingCommand();
     }
   }
 
@@ -1834,19 +1864,32 @@ function App() {
 
           <Show when={!systemEditorOpen() && !questionsState()}>
             <box border borderStyle="rounded" borderColor="#5E81AC" padding={1}>
-              <input
-              focused={!modelPickerOpen() && !chatPickerOpen() && !contextPickerOpen() && !questionsState()}
-              value={draft()}
-              placeholder={
-                editingPromptId()
-                  ? "Prompt bearbeiten und Enter drücken"
-                  : busy()
-                    ? "Nächsten Prompt schreiben …"
-                    : "Nachricht eingeben oder /help"
-              }
-              onInput={handleDraftInput}
-              onSubmit={(value) => void handleSubmit(value)}
+              <textarea
+                ref={(element) => {
+                  composerTextarea = element;
+                }}
+                focused={!modelPickerOpen() && !chatPickerOpen() && !contextPickerOpen() && !questionsState()}
+                initialValue={draft()}
+                placeholder={
+                  pendingCommand()
+                    ? `Vorgemerkt: ${pendingCommand()}`
+                    : editingPromptId()
+                      ? "Prompt bearbeiten und Enter drücken"
+                      : busy()
+                        ? "Nächsten Prompt schreiben … oder /help"
+                        : "Nachricht eingeben oder /help"
+                }
+                onContentChange={() => handleDraftInput(composerTextarea?.plainText ?? "")}
+                onSubmit={() => void handleSubmit(composerTextarea?.plainText ?? draft())}
+                keyBindings={[{ name: "return", action: "submit" }]}
+                wrapMode="word"
                 width="100%"
+                height={Math.max(3, Math.min(5, terminal().height - 20))}
+                backgroundColor="#202631"
+                focusedBackgroundColor="#202631"
+                textColor="#ECEFF4"
+                focusedTextColor="#ECEFF4"
+                cursorColor="#88C0D0"
               />
             </box>
           </Show>
@@ -1861,11 +1904,13 @@ function App() {
                 ? "● Warte auf deine Antworten"
                 : systemEditorOpen()
                   ? "● System-Prompt bearbeiten"
-                  : busy()
-                    ? activeRequestController
-                      ? "● Modell arbeitet · Esc Esc unterbricht"
-                      : "● Modell arbeitet"
-                    : `● ${status()}`}
+                  : pendingCommand()
+                    ? `● ${status()}`
+                    : busy()
+                      ? activeRequestController
+                        ? "● Modell arbeitet · Esc Esc unterbricht"
+                        : "● Modell arbeitet"
+                      : `● ${status()}`}
             </text>
             <text fg="#AAB4C5">
               {questionsState()
