@@ -1185,9 +1185,9 @@ function App() {
     activeRequestController = requestController;
     lastInterruptEscapeAt = 0;
 
+    let workingConversation = requestMessages.slice();
+    let activeAssistantId = assistantId;
     try {
-      let workingConversation = requestMessages.slice();
-      let activeAssistantId = assistantId;
       let finalResult: Awaited<ReturnType<typeof streamChat>> | null = null;
       let toolRounds = 0;
 
@@ -1256,15 +1256,17 @@ function App() {
                     error: "Ungültiges Fragenformat. Erwarte 1–5 Fragen mit jeweils 2–5 beschrifteten Optionen.",
                   }),
                 });
-                setChat((previous) => [
-                  ...previous,
+                const invalidChat = [
+                  ...chat(),
                   {
                     id: crypto.randomUUID(),
-                    role: "tool",
+                    role: "tool" as const,
                     toolName,
                     content: "Ungültige Fragen vom Modell. Bitte erneut versuchen.",
                   },
-                ]);
+                ];
+                setChat(invalidChat);
+                updateActiveSession(invalidChat, workingConversation);
                 continue;
               }
 
@@ -1274,15 +1276,17 @@ function App() {
                 tool_name: toolName,
                 content: answers.toolResult,
               });
-              setChat((previous) => [
-                ...previous,
+              const answeredChat = [
+                ...chat(),
                 {
                   id: crypto.randomUUID(),
-                  role: "tool",
+                  role: "tool" as const,
                   toolName,
                   content: answers.display,
                 },
-              ]);
+              ];
+              setChat(answeredChat);
+              updateActiveSession(answeredChat, workingConversation);
             } else {
               workingConversation.push({
                 role: "tool",
@@ -1297,17 +1301,18 @@ function App() {
           toolRounds += 1;
           activeAssistantId = crypto.randomUUID();
           setStreamingAssistantId(activeAssistantId);
-          setChat((previous) => [
-            ...previous,
+          const continuedChat = [
+            ...chat(),
             {
               id: activeAssistantId,
-              role: "assistant",
+              role: "assistant" as const,
               content: "",
               model: requestModel,
               thinking: "",
             },
-          ]);
-          updateActiveSession(chat(), workingConversation);
+          ];
+          setChat(continuedChat);
+          updateActiveSession(continuedChat, workingConversation);
           continue;
         }
 
@@ -1337,13 +1342,13 @@ function App() {
     } catch (cause) {
       if (requestController.signal.aborted) {
         const interruptedChat = chat().map((line) =>
-          line.id === assistantId ? { ...line, interrupted: true } : line,
+          line.id === activeAssistantId ? { ...line, interrupted: true } : line,
         );
         const partialAnswer =
-          interruptedChat.find((line) => line.id === assistantId)?.content ?? "";
+          interruptedChat.find((line) => line.id === activeAssistantId)?.content ?? "";
         const interruptedConversation = partialAnswer
-          ? [...requestMessages, { role: "assistant" as const, content: partialAnswer }]
-          : requestMessages;
+          ? [...workingConversation, { role: "assistant" as const, content: partialAnswer }]
+          : workingConversation;
         setChat(interruptedChat);
         setConversation(interruptedConversation);
         updateActiveSession(interruptedChat, interruptedConversation);
@@ -1355,7 +1360,7 @@ function App() {
       } else {
         const message = cause instanceof Error ? cause.message : String(cause);
         const failedChat = chat().map((line) =>
-          line.id === assistantId ? { ...line, content: `Fehler: ${message}` } : line,
+          line.id === activeAssistantId ? { ...line, content: `Fehler: ${message}` } : line,
         );
         setChat(failedChat);
         updateActiveSession(failedChat, conversation());
@@ -1788,6 +1793,7 @@ function App() {
                       : "↑/↓ auswählen · Enter bestätigen · O eigene Antwort"}
                 </text>
               </box>
+            </Show>
           </Show>
 
           <Show when={commandMenuOpen() && !questionsState()}>
@@ -1825,7 +1831,7 @@ function App() {
             <text fg="#BF616A">{error()}</text>
           </Show>
 
-          <Show when={!systemEditorOpen()}>
+          <Show when={!systemEditorOpen() && !questionsState()}>
             <box border borderStyle="rounded" borderColor="#5E81AC" padding={1}>
               <input
               focused={!modelPickerOpen() && !chatPickerOpen() && !contextPickerOpen() && !questionsState()}
@@ -1849,14 +1855,16 @@ function App() {
           </Show>
 
           <box flexDirection="row" justifyContent="space-between">
-            <text fg={systemEditorOpen() ? "#EBCB8B" : busy() ? "#EBCB8B" : "#A3BE8C"}>
-              {systemEditorOpen()
-                ? "● System-Prompt bearbeiten"
-                : busy()
-                  ? activeRequestController
-                    ? "● Modell arbeitet · Esc Esc unterbricht"
-                    : "● Modell arbeitet"
-                  : `● ${status()}`}
+            <text fg={systemEditorOpen() || questionsState() ? "#EBCB8B" : busy() ? "#EBCB8B" : "#A3BE8C"}>
+              {questionsState()
+                ? "● Warte auf deine Antworten"
+                : systemEditorOpen()
+                  ? "● System-Prompt bearbeiten"
+                  : busy()
+                    ? activeRequestController
+                      ? "● Modell arbeitet · Esc Esc unterbricht"
+                      : "● Modell arbeitet"
+                    : `● ${status()}`}
             </text>
             <text fg="#AAB4C5">
               {questionsState()
