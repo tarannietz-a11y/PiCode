@@ -45,6 +45,7 @@ bun run typecheck
 - Type `/new [TITLE]` to create a chat and `/chats` to switch between saved chats.
 - Type `/context` to pick a context size or `/context NUMBER` to set a custom value for the selected model.
 - Type `/system` to edit the active chat's multiline system prompt; Ctrl+S saves it and Escape discards changes. Use `/system reset` to load the built-in default into the editor.
+- The model can call the built-in `questions` tool to ask up to five structured project questions; use the arrow keys and Enter to select, Space for multiple selections, or O for a custom answer.
 - Type `/compact` to compact the older conversation manually; automatic compaction prepares a summary in the background near 72% of the configured context estimate.
 - Type `/clear` to clear the current chat's conversation context.
 - Type `/help` to show available commands.
@@ -98,6 +99,7 @@ Before each chat request, PiCode checks the selected model's thinking metadata v
 - Automatic and manual conversation compaction with a retained recent message tail
 - Editable prompt history with turn replacement and regeneration
 - Expandable model-provided Thinking output, separate from the final answer
+- Native Ollama tool calling with an interactive project-questions tool
 - Automatic copy-on-selection using the native clipboard with a transient toast
 - Per-response tokens/second, duration and completion-token metrics
 - `/new`, `/chats`, `/context`, `/system`, `/compact`, `/model`, `/clear`, `/help` and `/exit` commands
