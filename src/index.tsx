@@ -20,6 +20,8 @@ import {
   shouldCompactConversation,
   streamChat,
   unloadModel,
+  getModelContextInfo,
+  type ModelContextInfo,
   type OllamaMessage,
 } from "./ollama";
 import {
@@ -39,7 +41,7 @@ import {
 
 const OLLAMA_URL = (process.env.PICODE_OLLAMA_URL ?? "http://127.0.0.1:11434").replace(/\/+$/, "");
 const CONTEXT_LENGTH = Number.parseInt(process.env.PICODE_CONTEXT ?? "8192", 10);
-const CONTEXT_PRESETS = [2048, 4096, 8192, 16384, 32768];
+const CONTEXT_PRESETS = [1024, 2048, 4096, 8192, 16384, 32768, 65536];
 const MIN_WIDTH = 80;
 const MIN_HEIGHT = 24;
 const SYSTEM_MESSAGE: OllamaMessage = {
@@ -168,6 +170,7 @@ function App() {
   const [sessions, setSessions] = createSignal<ChatSession[]>([]);
   const [activeSessionId, setActiveSessionId] = createSignal<string | null>(null);
   const [contextByModel, setContextByModel] = createSignal<Record<string, number>>({});
+  const [modelContextInfo, setModelContextInfo] = createSignal<Record<string, ModelContextInfo>>({});
   const [chatPickerOpen, setChatPickerOpen] = createSignal(false);
   const [contextPickerOpen, setContextPickerOpen] = createSignal(false);
   const [systemEditorOpen, setSystemEditorOpen] = createSignal(false);
@@ -224,10 +227,64 @@ function App() {
   });
 
   const commandMenuOpen = () => commandMatches().length > 0;
-  const currentContextLength = () =>
-    selectedModel() ? contextByModel()[selectedModel()] ?? CONTEXT_LENGTH : CONTEXT_LENGTH;
+  const currentContextInfo = () =>
+    selectedModel() ? modelContextInfo()[selectedModel()] ?? null : null;
+  const currentContextLength = () => {
+    const model = selectedModel();
+    const configured = model ? contextByModel()[model] ?? CONTEXT_LENGTH : CONTEXT_LENGTH;
+    const limit = model ? modelContextInfo()[model]?.safeContextLength : undefined;
+    return limit === undefined ? configured : Math.min(configured, limit);
+  };
+  const contextChoices = () => {
+    const info = currentContextInfo();
+    if (!info || info.safeContextLength < 1024) return [];
+    const choices = CONTEXT_PRESETS.filter((value) => value <= info.safeContextLength);
+    const safeLimit = info.safeContextLength;
+    const configured = selectedModel()
+      ? contextByModel()[selectedModel()] ?? CONTEXT_LENGTH
+      : CONTEXT_LENGTH;
+    for (const value of [safeLimit, configured]) {
+      if (value >= 1024 && value <= safeLimit && !choices.includes(value)) {
+        choices.push(value);
+      }
+    }
+    return choices.sort((a, b) => a - b);
+  };
   const currentSessionTitle = () =>
     sessions().find((session) => session.id === activeSessionId())?.title ?? "Neuer Chat";
+
+  async function refreshModelContextInfo(model: string): Promise<ModelContextInfo> {
+    const info = await getModelContextInfo(OLLAMA_URL, model);
+    setModelContextInfo((current) => ({ ...current, [model]: info }));
+
+    const configured = contextByModel()[model] ?? CONTEXT_LENGTH;
+    if (info.safeContextLength >= 1024 && configured > info.safeContextLength) {
+      const nextContextByModel = {
+        ...contextByModel(),
+        [model]: info.safeContextLength,
+      };
+      setContextByModel(nextContextByModel);
+      const nextSessions = sessions().map((session) =>
+        session.model === model
+          ? {
+              ...session,
+              contextLength: Math.min(session.contextLength ?? configured, info.safeContextLength),
+              updatedAt: Date.now(),
+            }
+          : session,
+      );
+      setSessions(nextSessions);
+      persistSnapshot(nextSessions, activeSessionId(), nextContextByModel);
+      if (selectedModel() === model) {
+        setStatus(
+          "Kontext automatisch auf " +
+            info.safeContextLength.toLocaleString("de-DE") +
+            " Tokens begrenzt (Modell/RAM)",
+        );
+      }
+    }
+    return info;
+  }
 
   function setComposerDraft(value: string) {
     setDraft(value);
@@ -340,10 +397,17 @@ function App() {
       selected.conversation?.length ? selected.conversation : [SYSTEM_MESSAGE],
     );
     setSelectedModel(targetModel);
+    if (targetModel) {
+      try {
+        await refreshModelContextInfo(targetModel);
+      } catch (cause) {
+        const message = cause instanceof Error ? cause.message : String(cause);
+        setError("Modell-/RAM-Grenze konnte nicht geprüft werden: " + message);
+      }
+    }
     setEditingPromptId(null);
     setChatPickerOpen(false);
-    setError("");
-    setStatus("Chat geöffnet: " + selected.title);
+    if (!error()) setStatus("Chat geöffnet: " + selected.title);
     persistSnapshot(sessions(), selected.id);
   }
 
@@ -351,6 +415,15 @@ function App() {
     const model = selectedModel();
     if (!model) {
       setError("Wähle zuerst ein Modell aus.");
+      return;
+    }
+    const limit = modelContextInfo()[model]?.safeContextLength ?? 0;
+    if (!Number.isInteger(value) || value < 1024 || limit < 1024 || value > limit) {
+      setError(
+        "Dieser Kontextwert überschreitet die geschätzte Modell-/RAM-Grenze von " +
+          Math.max(0, limit).toLocaleString("de-DE") +
+          " Tokens.",
+      );
       return;
     }
     const nextContextByModel = { ...contextByModel(), [model]: value };
@@ -617,8 +690,16 @@ function App() {
         setSelectedModel(available[0] ?? "");
       }
 
-      setStatus(available.length > 0 ? "Ollama verbunden" : "Keine lokalen Modelle gefunden");
-      setError("");
+      const activeName = selectedModel();
+      if (activeName) {
+        try {
+          await refreshModelContextInfo(activeName);
+        } catch (cause) {
+          const message = cause instanceof Error ? cause.message : String(cause);
+          setError("Modell-/RAM-Grenze konnte nicht geprüft werden: " + message);
+        }
+      }
+      if (!error()) setStatus(available.length > 0 ? "Ollama verbunden" : "Keine lokalen Modelle gefunden");
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : String(cause);
       setStatus("Ollama nicht erreichbar");
@@ -922,8 +1003,14 @@ function App() {
     }
 
     setSelectedModel(name);
-    setStatus(`Modell: ${name}`);
     setError("");
+    try {
+      await refreshModelContextInfo(name);
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : String(cause);
+      setError("Modell-/RAM-Grenze konnte nicht geprüft werden: " + message);
+    }
+    if (!error()) setStatus(`Modell: ${name}`);
     updateActiveSession();
   }
 
@@ -1007,6 +1094,13 @@ function App() {
         setError("Wähle zuerst ein Modell aus.");
         return;
       }
+      try {
+        await refreshModelContextInfo(selectedModel());
+      } catch (cause) {
+        const message = cause instanceof Error ? cause.message : String(cause);
+        setError("Modell-/RAM-Grenze konnte nicht geprüft werden: " + message);
+        return;
+      }
       setContextPickerOpen(true);
       setChatPickerOpen(false);
       setModelPickerOpen(false);
@@ -1017,10 +1111,22 @@ function App() {
       const requested = Number(value.slice("/context ".length).trim());
       if (!selectedModel()) {
         setError("Wähle zuerst ein Modell aus.");
-      } else if (!Number.isInteger(requested) || requested < 1024 || requested > 32768) {
-        setError("Kontextgröße muss eine ganze Zahl zwischen 1024 und 32768 sein.");
       } else {
-        setModelContextLength(requested);
+        try {
+          const info = await refreshModelContextInfo(selectedModel());
+          if (!Number.isInteger(requested) || requested < 1024 || requested > info.safeContextLength) {
+            setError(
+              "Zulässig sind höchstens " +
+                info.safeContextLength.toLocaleString("de-DE") +
+                " Tokens (Modell-/RAM-Grenze).",
+            );
+          } else {
+            setModelContextLength(requested);
+          }
+        } catch (cause) {
+          const message = cause instanceof Error ? cause.message : String(cause);
+          setError("Modell-/RAM-Grenze konnte nicht geprüft werden: " + message);
+        }
       }
       return;
     }
@@ -1111,10 +1217,26 @@ function App() {
       return;
     }
 
+    const requestModel = selectedModel();
+    let contextInfo: ModelContextInfo;
+    try {
+      contextInfo = await refreshModelContextInfo(requestModel);
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : String(cause);
+      setError("Modell-/RAM-Grenze konnte nicht geprüft werden: " + message);
+      setStatus("Kontextprüfung fehlgeschlagen");
+      return;
+    }
+    if (contextInfo.safeContextLength < 1024) {
+      setError(
+        "Derzeit ist nicht genug freier RAM für einen sicheren Kontext ab 1.024 Tokens verfügbar. Schließe andere Programme oder entlade ein anderes Modell.",
+      );
+      return;
+    }
+
     setModelPickerOpen(false);
     setError("");
     setBusy(true);
-    const requestModel = selectedModel();
     activeModel = requestModel;
     setStatus(`Generiere mit ${requestModel} …`);
 
